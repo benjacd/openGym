@@ -18,6 +18,7 @@ import { dataDir, getUser } from './state.js'
 import { exOr, EXIDX, BODYPARTS } from '../../frontend/src/lib/exercises.ts'
 import { MUSCLES, exerciseMuscleSnapshot } from '../../frontend/src/lib/muscles.ts'
 import { POLICIES_FOR } from '../../frontend/src/lib/progression.ts'
+import { mergeExercise, mergePreview, mergeBlocked } from '../../frontend/src/lib/exercise-merge.js'
 import { PYRAMID_MAX, MAX_PYRAMID_SETS, normalizePyramid, normalizePyramidRest, normalizePyramidWeight, flatFromPyramid } from '../../frontend/src/lib/pyramid.js'
 
 export const apiBase = () => (process.env.OPENGYM_URL || 'http://localhost:8080').replace(/\/+$/, '')
@@ -283,6 +284,28 @@ export function editCustomExercises(S, { exercises = [], refresh_history = true 
   return { changes, history_entries_refreshed: refreshed }
 }
 
+/* Merge exercises with the app's own merge (frontend/src/lib/exercise-merge.js, Settings →
+   merge in the app): every logged entry, routine slot, programme target, kept weight, note,
+   alias and per-exercise setting of `from` moves to `into`; a custom `from` is deleted, a
+   catalogue one hidden, and `S.exMerged` records it so every device (and this bridge) follows.
+   Merges run in order, so a later one sees the earlier ones. There is no undo here (the app's
+   Undo lives in its toast): back up the data folder first. */
+export function mergeExercises(S, { merges = [] }) {
+  if (!merges.length) throw codeErr('EINVAL', 'merges: give at least one { from_id, into_id }')
+  const out = []
+  for (const { from_id, into_id } of merges) {
+    for (const id of [from_id, into_id]) if (!id || !known(id, S)) throw codeErr('EINVAL', `unknown exercise id ${id}`)
+    const blocked = mergeBlocked(S, from_id, into_id)
+    if (blocked) throw codeErr('EINVAL', `${nameOf(from_id, S)} → ${nameOf(into_id, S)}: ${blocked}`)
+    const moved = mergePreview(S, from_id, into_id)
+    const from = { id: from_id, name: nameOf(from_id, S), custom: moved.custom }
+    const into = { id: into_id, name: nameOf(into_id, S), custom: (S.customEx || []).some(c => c.id === into_id) }
+    mergeExercise(S, from_id, into_id, { now: Date.now() })
+    out.push({ from, into, moved: { workouts: moved.workouts, sets: moved.sets, routines: moved.routines, programmes: moved.programmes, note: moved.note }, source_after: moved.custom ? 'deleted (custom)' : 'hidden (catalogue)' })
+  }
+  return { merges: out, undo: 'none from here — restore the data-folder backup, or merge back by hand in the app' }
+}
+
 /* A new routine, built with the same ops edit_routine takes (add, superset, …). It is not put on
    the weekly plan: assign_weekday does that, so a routine done at home or on demand stays off it. */
 export function createRoutine(S, { name, emoji, ops = [] }) {
@@ -438,6 +461,16 @@ export const createRoutineTool = {
   handler: ({ apply, ...args }) => commit(S => createRoutine(S, args), { apply })
 }
 
+export const mergeExercisesTool = {
+  name: 'merge_exercises',
+  description: 'Merge one exercise into another with the app\'s own merge: e.g. a custom exercise imported from Hevy into its catalogue equivalent. Everything that names the source moves to the target (every logged set in history, routine slots with their sets/rest/progression, programme targets, the kept working weight, notes, aliases incl. the old name so search still finds it, per-exercise settings); a custom source is deleted, a catalogue one hidden. Several merges run in order in one write. No undo from here: back up first. Previews by default (counts of workouts, sets and routines that would move); apply: true writes through the running server.',
+  schema: {
+    merges: z.array(z.object({ from_id: z.string().describe('the exercise that goes away'), into_id: z.string().describe('the exercise that keeps everything') })).min(1),
+    apply: APPLY
+  },
+  handler: ({ apply, ...args }) => commit(S => mergeExercises(S, args), { apply })
+}
+
 export const importDataTool = {
   name: 'import_data',
   description: 'Bring back workouts, weigh-ins and body measurements a device kept but the server never received (e.g. from a phone\'s "kept changes" export or a backup file): adds workouts whose id the profile does not have yet and weigh-ins / measurements for days with none, in the app\'s own stored shape. Never changes or removes anything already there, so it is safe to repeat. Previews by default; apply: true writes through the running server.',
@@ -450,4 +483,4 @@ export const importDataTool = {
   handler: ({ apply, ...args }) => commit(S => importData(S, args), { apply })
 }
 
-export const WRITE_TOOLS = /^(1|true|yes|on)$/i.test(process.env.OPENGYM_READONLY || '') ? [] : [editRoutineTool, createRoutineTool, assignWeekdayTool, addBodyweightTool, editCustomExercisesTool, importDataTool]
+export const WRITE_TOOLS = /^(1|true|yes|on)$/i.test(process.env.OPENGYM_READONLY || '') ? [] : [editRoutineTool, createRoutineTool, assignWeekdayTool, addBodyweightTool, editCustomExercisesTool, importDataTool, mergeExercisesTool]

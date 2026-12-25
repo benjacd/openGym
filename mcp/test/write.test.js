@@ -262,3 +262,28 @@ describe('editRoutine pyramid sets', () => {
     expect(f({ pyramid: [5], mode: 'time', sec: 30 })).toThrow(/only in reps mode/)
   })
 })
+
+describe('mergeExercises', () => {
+  const withHistory = () => {
+    const S = state()
+    S.customEx = [{ id: 'cx', n: 'mi press' }, { id: 'cy', n: 'otro' }]
+    S.workouts = [{ id: 'w1', d: '2026-11-01', start: 1, entries: [{ id: 'cx', sets: [{ w: 90, r: 5, done: true }, { w: 90, r: 5, done: true }] }] }]
+    S.exWeights = { cx: { w: 95 } }
+    return S
+  }
+  test('moves history and routine slots onto the catalogue exercise, deletes the custom one, records it', () => {
+    const S = withHistory()
+    const out = W.mergeExercises(S, { merges: [{ from_id: 'cx', into_id: '0025' }] })
+    expect(out.merges[0]).toMatchObject({ from: { id: 'cx', custom: true }, into: { id: '0025' }, moved: { workouts: 1, sets: 2, routines: 2 } })
+    expect(S.workouts[0].entries[0].id).toBe('0025')
+    expect(S.routines[0].ex.filter(e => e.id === '0025').length).toBe(2)
+    expect(S.customEx.some(c => c.id === 'cx')).toBe(false)
+    expect(S.exMerged.cx.into).toBe('0025')
+    expect(S.exWeights['0025'].w).toBe(95)
+  })
+  test('refuses unknown ids and a merge into itself', () => {
+    expect(() => W.mergeExercises(withHistory(), { merges: [{ from_id: 'cx', into_id: 'nope' }] })).toThrow(/unknown exercise/)
+    expect(() => W.mergeExercises(withHistory(), { merges: [{ from_id: 'cx', into_id: 'cx' }] })).toThrow(/different exercise/)
+    expect(() => W.mergeExercises(withHistory(), { merges: [] })).toThrow(/at least one/)
+  })
+})
