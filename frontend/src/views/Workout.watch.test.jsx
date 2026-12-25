@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Workout, { _resetHintQuiet } from './Workout.jsx'
 import { DEF, useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { applyEvents, _resetWatchSync } from '../lib/watch-sync.js'
+import { applyEvents, _resetWatchSync } from '../lib/watch-sync.ts'
 
-vi.mock('../lib/sound.js', () => ({ beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn() }))
+vi.mock('../lib/sound.js', () => ({ prepareAudio: vi.fn(), beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn() }))
 vi.mock('../lib/api.js', () => ({ api: vi.fn(() => Promise.resolve({})), beacon: vi.fn(), appBase: () => '/' }))
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -41,7 +41,7 @@ afterEach(() => {
 
 describe('a set ticked on the watch', () => {
   it('takes the watch\'s numbers, is ticked by the screen\'s own tick, and starts the rest', () => {
-    const ev = { id: 'e1', type: 'setDone', wid: 'w-watch', exId: '0025', entryIdx: 0, setIdx: 0, w: 62.5, r: 7, at: 1 }
+    const ev = { id: 'e1', type: 'setDone', wid: 'w-watch', exId: '0025', entryIdx: 0, setIdx: 0, w: 62.5, r: 7, at: Date.now() }
     act(() => { applyEvents([ev, ev], () => useStore.getState()) })
     const set = useStore.getState().S.active.entries[0].sets[0]
     expect(set).toMatchObject({ w: 62.5, r: 7, done: true })
@@ -87,6 +87,43 @@ describe('a set ticked on the watch', () => {
   })
 })
 
+// The watch starts its rest when Done is pressed; the phone hears of the set a moment later, or
+// much later when it slept in a pocket or was out of reach. Its rest counts from the tick too.
+describe('the rest after a set ticked on the watch', () => {
+  const tick = (at, over = {}) => ({ id: 'r' + at, type: 'setDone', wid: 'w-watch', exId: '0025', entryIdx: 0, setIdx: 0, w: 60, r: 8, at, ...over })
+
+  it('heard at once: the whole rest', () => {
+    act(() => { applyEvents([tick(Date.now() - 400)], () => useStore.getState()) })
+    expect(useUI.getState().timer.left).toBe(90)
+  })
+
+  it('heard half a minute late: ends when the watch\'s does', () => {
+    const at = Date.now() - 30_000
+    act(() => { applyEvents([tick(at)], () => useStore.getState()) })
+    const tm = useUI.getState().timer
+    expect(tm.left).toBe(60)
+    expect(tm.endsAt).toBe(at + 90_000)
+  })
+
+  it('a set done twenty minutes ago (the phone was away) starts no rest now', () => {
+    act(() => { applyEvents([tick(Date.now() - 20 * 60_000)], () => useStore.getState()) })
+    expect(useUI.getState().timer).toBeNull()
+    expect(useStore.getState().S.active.entries[0].sets[0].done).toBe(true)
+  })
+
+  it('a watch whose clock runs ahead leaves the phone\'s rest as it is', () => {
+    act(() => { applyEvents([tick(Date.now() + 45_000)], () => useStore.getState()) })
+    expect(useUI.getState().timer.left).toBe(90)
+  })
+
+  it('a whole backlog drained at once leaves no rest running and every set done', () => {
+    const t = Date.now() - 15 * 60_000
+    act(() => { applyEvents([tick(t), tick(t + 120_000, { setIdx: 1 })], () => useStore.getState()) })
+    expect(useUI.getState().timer).toBeNull()
+    expect(useStore.getState().S.active.entries[0].sets.map(s => s.done)).toEqual([true, true])
+  })
+})
+
 describe('the same set on both sides', () => {
   it('a tick from the watch older than the phone\'s own keeps the phone\'s numbers, and its heart rate lands', () => {
     act(() => { useStore.getState().update(s => { Object.assign(s.active.entries[0].sets[0], { w: 70, r: 5, done: true, at: 5000 }) }) })
@@ -120,5 +157,37 @@ describe('sets of every kind from the watch', () => {
     load([{ id: 'plank', target: { sets: 1, sec: 45, mode: 'time' }, sets: [{ sec: 45, done: false }] }])
     act(() => { applyEvents([{ id: 'h', type: 'setDone', wid: 'w-watch', exId: 'plank', entryIdx: 0, setIdx: 0, sec: 52, at: 30 }], () => useStore.getState()) })
     expect(useStore.getState().S.active.entries[0].sets[0]).toMatchObject({ sec: 52, done: true })
+  })
+
+  it('opens the finish sheet when a synchronous watch drain completes a superset', () => {
+    load([
+      { id: '0025', sg: 'g1', target: { sets: 1, reps: 8, weight: 60 }, sets: [{ w: 60, r: 8, done: false }] },
+      { id: '0027', sg: 'g1', target: { sets: 1, reps: 10, weight: 50 }, sets: [{ w: 50, r: 10, done: false }] },
+    ])
+    const t = Date.now()
+    act(() => {
+      applyEvents([
+        { id: 'sg1', type: 'setDone', wid: 'w-watch', exId: '0025', entryIdx: 0, setIdx: 0, w: 60, r: 8, at: t - 60_000 },
+        { id: 'sg2', type: 'setDone', wid: 'w-watch', exId: '0027', entryIdx: 1, setIdx: 0, w: 50, r: 10, at: t },
+      ], () => useStore.getState())
+    })
+    expect(useStore.getState().S.active.entries.every(e => e.sets.every(s => s.done))).toBe(true)
+    expect(useUI.getState().sheets).toHaveLength(1)
+  })
+
+  it('opens the finish sheet when a synchronous watch drain finishes separate exercises', () => {
+    load([
+      { id: '0025', target: { sets: 1, reps: 8, weight: 60 }, sets: [{ w: 60, r: 8, done: false }] },
+      { id: '0027', target: { sets: 1, reps: 10, weight: 50 }, sets: [{ w: 50, r: 10, done: false }] },
+    ])
+    const t = Date.now()
+    act(() => {
+      applyEvents([
+        { id: 'ex1', type: 'setDone', wid: 'w-watch', exId: '0025', entryIdx: 0, setIdx: 0, w: 60, r: 8, at: t - 60_000 },
+        { id: 'ex2', type: 'setDone', wid: 'w-watch', exId: '0027', entryIdx: 1, setIdx: 0, w: 50, r: 10, at: t },
+      ], () => useStore.getState())
+    })
+    expect(useStore.getState().S.active.entries.every(e => e.sets.every(s => s.done))).toBe(true)
+    expect(useUI.getState().sheets).toHaveLength(1)
   })
 })

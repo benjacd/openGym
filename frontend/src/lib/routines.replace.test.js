@@ -1,11 +1,11 @@
 // Replace an exercise in a routine (#110): the slot keeps what was set up for it, only the
 // exercise changes — and the new exercise does not inherit the old one's progress.
 import { describe, it, expect } from 'vitest'
-import { replaceSlotExercise } from './routines.js'
+import { replaceSlotExercise } from './routines.ts'
 import { buildCombinedEntries } from './session-merge.js'
-import { buildCompletedWorkout } from './finish-workout.js'
-import { lastEntryFor } from './history.js'
-import { isWarmupRow } from './workout-model.js'
+import { buildCompletedWorkout } from './finish-workout.ts'
+import { lastEntryFor } from './history.ts'
+import { isWarmupRow } from './workout-model.ts'
 
 const BENCH = '0025'      // barbell bench press
 const DB_BENCH = '0289'   // dumbbell bench press
@@ -74,10 +74,22 @@ describe('replaceSlotExercise', () => {
   })
 
   it('starts from the new exercise\'s defaults between cardio and lifting, keeping the note, rest and superset', () => {
-    expect(replaceSlotExercise({ id: BENCH, sg: 'sgA', sets: 4, mode: 'reps', reps: 8, weight: 60, note: 'n', restSec: 90 }, BIKE))
-      .toEqual({ id: BIKE, sets: 1, min: 20, speed: 8, sg: 'sgA', note: 'n', restSec: 90 })
+    const circuit = { mode: 'circuit', work: 40, rest: 20, rounds: 3 }
+    expect(replaceSlotExercise({ id: BENCH, sg: 'sgA', sgName: 'Finisher', sgRest: 75, sgCircuit: circuit, sets: 4, mode: 'reps', reps: 8, weight: 60, note: 'n', restSec: 90 }, BIKE))
+      .toEqual({ id: BIKE, sets: 1, min: 20, speed: 20, sg: 'sgA', sgName: 'Finisher', sgRest: 75, sgCircuit: circuit, note: 'n', restSec: 90 })
     expect(replaceSlotExercise({ id: BIKE, sets: 2, min: 30, speed: 12, note: 'easy' }, BENCH))
       .toEqual({ id: BENCH, sets: 3, reps: 10, weight: 0, mode: 'reps', note: 'easy' })
+    expect(replaceSlotExercise({ id: BENCH, sgName: 'Orphan', sgRest: 60, sets: 3, mode: 'reps', reps: 8, weight: 60 }, BIKE))
+      .toEqual({ id: BIKE, sets: 1, min: 20, speed: 20 })
+  })
+
+  it('a walk swapped in for a lift starts at a round pace in the unit the profile reads', () => {
+    const WALK = '2259'     // walking on treadmill
+    const lift = { id: BENCH, sets: 3, mode: 'reps', reps: 8, weight: 60 }
+    expect(replaceSlotExercise(lift, WALK, { unit: 'kg' }).speed).toBe(5)
+    // 3 mph, stored in km/h: not 5 km/h, which an mph profile reads as 3.1
+    expect(replaceSlotExercise(lift, WALK, { unit: 'lb' }).speed).toBe(4.83)
+    expect(replaceSlotExercise(lift, WALK, { unit: 'kg', speedUnit: 'mph' }).speed).toBe(4.83)
   })
 
   it('keeps a cardio slot\'s minutes and speed on another cardio exercise', () => {
@@ -170,5 +182,12 @@ describe('history after a replace', () => {
     const st = twoRoutines(10)
     st.routines[0].ex[0] = replaceSlotExercise(st.routines[0].ex[0], '0047', st, 'A')
     expect(st.routines[0].ex[0].weight).toBe(80)
+  })
+})
+
+describe('the superset\'s rest between members through a replace (#1656)', () => {
+  it('stays with the slot, also between lifting and cardio', () => {
+    expect(replaceSlotExercise({ id: BENCH, sg: 'sgA', sgGap: 15, sets: 4, mode: 'reps', reps: 8 }, PULLDOWN).sgGap).toBe(15)
+    expect(replaceSlotExercise({ id: BENCH, sg: 'sgA', sgGap: 15, sets: 4, mode: 'reps', reps: 8 }, BIKE).sgGap).toBe(15)
   })
 })

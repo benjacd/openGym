@@ -20,6 +20,9 @@ This guide takes you from "just cloned it" to "using it from my phone over the i
 HTTPS on a LAN without a public domain has [its own guide](SELF_HOSTING_HTTPS.md), and so do
 [a Mac at home with Tailscale](SELF_HOSTING_MAC.md) and [Kubernetes](SELF_HOSTING_KUBERNETES.md). Short answers to common questions are in the [FAQ](FAQ.md).
 
+> **Rather not run a server?** [ElfHosted](https://store.elfhosted.com/product/opengym/?utm_source=opengym&utm_medium=docs&utm_campaign=opengym-sponsor) runs your own private openGym for you, and your data stays yours. There's no Docker or HTTPS to set up, the AI coach is included with no API key needed, and updates and daily backups are handled for you. Try it with a $1, 7-day trial.
+> ElfHosted sponsors openGym. Everything below is for running it yourself, which stays free and fully supported.
+
 ## 1. Run it locally (5 minutes)
 
 Requirements: [Docker](https://docs.docker.com/get-docker/) with the Compose plugin.
@@ -273,7 +276,7 @@ dashboard, so this is step one for each of them.
 An instance whose people share a language can start everyone in it:
 
 ```bash
-DEFAULT_LANG=pt-BR         # any code from Settings → Units & language → Language: de, es, fr, pt-BR, …
+DEFAULT_LANG=lt            # any code from Settings → Units & language → Language: de, es, fr, lt, pt-BR, …
 ```
 
 The sign-in and create-profile screens open in that language, and so does every profile that
@@ -283,6 +286,10 @@ old profile that chose English from one that never looked, so it leaves them alo
 `DEFAULT_LANG`, a new visitor starts in their browser's language when openGym has it, else
 English. A code the app has no translation for is ignored. The phone app in local mode has no
 server to ask and is unaffected.
+
+The language setting covers the app UI. Exercise names and instructions are translated by
+separate catalogue packs; when a selected language has no catalogue pack, that exercise content
+stays in English and the language picker says so.
 
 Until someone picks a language, it is worked out on each device and not saved with the profile:
 without `DEFAULT_LANG`, the same profile can show in German on one phone and in English on a
@@ -458,7 +465,17 @@ overwrites `X-Forwarded-For`. If you put another reverse proxy in front of the w
 visitor may arrive as that proxy — then the per-address limits apply to everyone together: one
 client sending wrong passwords can pause password sign-in for everybody for up to 15 minutes at a
 time (passkeys keep working), and the per-name pause is what protects the passwords. Behind
-Cloudflare, `CF_CONNECTING_IP` (see the activity log above) passes the real visitor on. Running
+Cloudflare, `CF_CONNECTING_IP` (see the activity log above) passes the real visitor on. Behind any
+other proxy on the same host (Tailscale Funnel, Caddy, Traefik), set `REAL_IP_FROM` on the web
+container to the address that proxy connects from, as nginx sees it: through Docker's port
+mapping that is the network's gateway (`docker network inspect <stack>_default`, the `Gateway`
+field, often `172.x.0.1`). nginx then takes the visitor from the last `X-Forwarded-For` entry,
+the one the proxy added; requests from any other address keep their own. That only stops a
+client from forging its address if nothing but the proxy can reach nginx from the listed
+address: Docker's userland proxy (the default) hands IPv6 connections to a published port to
+the container from that same gateway, so publish the web port on the loopback address only
+(`WEB_PORT=127.0.0.1:8080`, which the proxy on the host still reaches) before setting
+`REAL_IP_FROM` to the gateway. Running
 the API without the web container, leave `TRUST_PROXY` off unless whatever is in front overwrites
 (not appends to) `X-Forwarded-For`.
 
@@ -468,6 +485,186 @@ that only has a password cannot sign in.
 
 The mobile app keeps pairing: someone with a password signs in to the website with it and pairs
 from Settings → Account → "Pair the mobile app", as with a passkey.
+
+### Sign in with your identity provider (OIDC, optional)
+
+Already running Authentik, Authelia, Keycloak, voidAuth or Pocket ID for the rest of your
+homelab? openGym can sign people in through it, next to passkeys (not instead of them). Off
+until you set an issuer and a client:
+
+```bash
+OIDC_ISSUER=https://auth.example.com/application/o/opengym   # whatever the provider calls its issuer
+OIDC_CLIENT_ID=opengym
+OIDC_CLIENT_SECRET=...            # leave out for a public client (PKCE only)
+OIDC_LABEL=Authentik              # the name on the button: "Sign in with Authentik"
+```
+
+At the provider, make a client with the **authorization code** flow and register exactly one
+redirect URI: `<ORIGIN>/api/oidc/callback`, e.g. `https://gym.example.com/api/oidc/callback`
+(on a subpath install, set `OIDC_REDIRECT_URI` to the full callback address). openGym reads
+`<OIDC_ISSUER>/.well-known/openid-configuration` at the first sign-in and every hour after, so
+the issuer you set must be the one that document names.
+
+What it does:
+
+- The sign-in screen shows **Sign in with {label}** first. A first sign-in makes a profile, named
+  after what the provider calls the person, and `FIRST_USER_ADMIN` works for it exactly as for a
+  passkey sign-up: the very first profile on an empty instance becomes its admin and owner.
+- The phone app finds the button on its "Connect to my server" sheet as soon as the address is
+  typed. It opens the provider in the system browser (Safari's sign-in sheet on iPhone, a Custom Tab
+  on Android) and comes back on `opengym://oidc`. Nothing to register for that: the app's way back
+  is a one-time code the server hands out itself, and it only works with a secret that never
+  leaves the phone.
+- A passkey profile can link the provider in Settings → Account → **Sign in with {label}**
+  (it asks the usual passkey or password check first), and unlink it again while it has another
+  way in. Someone who only ever signed in through the provider can still add passkeys, and
+  confirms sensitive changes (pairing a phone, adding a passkey, deleting the account) with a
+  fresh sign-in at the provider.
+- Admin → **Identity provider** shows what the server was told, whether the provider answered,
+  how many signing keys it loaded, and the last error. **Check now** asks again without a restart.
+
+**Who gets in.** With no group settings, anyone your provider signs in gets a profile. To let
+in only a group (the "being in the openGym group is the invite" setup):
+
+```bash
+OIDC_SCOPES=openid profile email groups     # add whatever scope makes your provider send groups
+OIDC_GROUPS_CLAIM=groups                    # the claim name; a dotted path works (realm_access.roles)
+OIDC_ALLOWED_GROUPS=opengym                 # comma separated; one of them is enough
+```
+
+Groups are read from the ID token, or from userinfo when the ID token has none. Someone taken out of
+the group is refused at their next provider sign-in, and every session their profile still had
+ends right then. With `INVITE_ONLY=1` and no groups set, provider sign-in only works for profiles
+that already exist (linked in Settings); with groups set, the group is the invite.
+
+**Roles from groups.** `OIDC_ROLE_MAP` maps groups onto openGym roles, `role=group` pairs, comma
+separated. `access` lets a group in, `admin` makes its members admins, `trainer` free trainers,
+and with `TRAINERS=on` a studio role names its gym id:
+
+```bash
+OIDC_ROLE_MAP="access=opengym, admin=opengym-admins, trainer=pt-freelance, lead@g_x1=fitbox-leads, trainer@g_x1=fitbox-staff, member@g_x1=fitbox"
+```
+
+A role the map gave is taken away again when the group goes; a role an admin gave by hand never is,
+and the owner always stays admin. Roles are applied at each provider sign-in.
+
+**Linking by e-mail** is off. With `OIDC_EMAIL_LINKING=1`, a first provider sign-in whose address
+matches a profile's sign-in e-mail (Settings → Account, with `PASSWORD_LOGIN`) is linked to that
+profile, but only when the provider says `email_verified: true`. Turn it on only if your provider
+really verifies addresses (some let people type any address and still call it verified); otherwise
+link from Settings. An unverified match is always refused, never linked and never duplicated.
+
+**Provider only.** `OIDC_ONLY=1` makes the provider the way in: no passkey or password sign-ups,
+and passkey and password sign-ins only for admins, so a provider outage never locks you out of your
+own server. Pairing a phone and existing sessions keep working.
+
+**Signing out there too.** `OIDC_LOGOUT=1` sends the browser on to the provider's
+`end_session_endpoint` after Sign out (with `client_id` and `post_logout_redirect_uri=<ORIGIN>/`,
+which some providers want registered as well). Providers without one (Authelia, for one) simply
+ignore it.
+
+**Other knobs.** `OIDC_TOKEN_AUTH=post` sends the client secret in the form instead of as Basic
+auth, for providers that want `client_secret_post`. `SESSION_SAMESITE=strict` keeps the session
+cookie off every request another site starts (the default `lax` is what older installs had).
+
+**What is checked.** The authorization code flow with PKCE (S256), a fresh `state` and `nonce`
+for each sign-in and a 10-minute cookie that ties the callback to the browser that started it. The
+ID token's signature is verified against the provider's JWKS (RS, PS, ES and EdDSA; never `none`
+or HS), and `iss`, `aud`/`azp`, `exp`, `iat`, `nbf` and the `nonce` have to match. The callback is
+rate-limited per address, and wrong states and tokens count toward the same pause as wrong
+passwords. A failure is in the activity log with the check that refused it.
+
+#### Recipes
+
+Each provider below needs the client described above: authorization code, PKCE allowed, the
+redirect URI `https://gym.example.com/api/oidc/callback`, scopes `openid profile email` plus
+whatever carries groups.
+
+**Authentik.** Applications → Create with provider → OAuth2/OpenID Provider. Client type
+confidential, redirect URI as above, signing key set (any certificate; without one Authentik signs
+with HS256, which openGym refuses). The default `profile` scope mapping sends `groups`.
+
+```bash
+OIDC_ISSUER=https://authentik.example.com/application/o/opengym/
+OIDC_CLIENT_ID=<client id>
+OIDC_CLIENT_SECRET=<client secret>
+OIDC_LABEL=Authentik
+OIDC_ALLOWED_GROUPS=opengym
+```
+
+**Authelia.** In `configuration.yml`, under `identity_providers.oidc.clients`:
+
+```yaml
+- client_id: opengym
+  client_name: openGym
+  client_secret: '$pbkdf2-sha512$...'   # authelia crypto hash generate
+  authorization_policy: one_factor
+  require_pkce: true
+  pkce_challenge_method: S256
+  redirect_uris: ['https://gym.example.com/api/oidc/callback']
+  scopes: [openid, profile, email, groups]
+  token_endpoint_auth_method: client_secret_basic
+```
+
+```bash
+OIDC_ISSUER=https://auth.example.com
+OIDC_CLIENT_ID=opengym
+OIDC_CLIENT_SECRET=<the secret before hashing>
+OIDC_SCOPES=openid profile email groups
+OIDC_LABEL=Authelia
+OIDC_ALLOWED_GROUPS=opengym
+```
+
+Authelia sends groups from userinfo, which openGym reads by itself.
+
+**Keycloak.** Clients → Create client, OpenID Connect, client authentication on, standard flow
+on, valid redirect URI as above, Advanced → PKCE method S256. For groups add a mapper (Client
+scopes → `<client>-dedicated` → Add mapper → Group Membership, token claim name `groups`, full
+group path off), or use realm roles:
+
+```bash
+OIDC_ISSUER=https://keycloak.example.com/realms/home
+OIDC_CLIENT_ID=opengym
+OIDC_CLIENT_SECRET=<credentials tab>
+OIDC_LABEL=Keycloak
+OIDC_ALLOWED_GROUPS=opengym          # with the group mapper
+# or: OIDC_GROUPS_CLAIM=realm_access.roles and a realm role
+OIDC_LOGOUT=1                        # Keycloak has an end_session_endpoint
+```
+
+**voidAuth.** Admin → OIDC Apps → Add, redirect URL as above, auth method `client_secret_basic`,
+PKCE allowed. voidAuth sends the user's groups in `groups` with the `groups` scope. Take the issuer
+from the discovery address voidAuth shows for the app (the part before `/.well-known/...`).
+
+```bash
+OIDC_ISSUER=https://voidauth.example.com/oidc
+OIDC_CLIENT_ID=opengym
+OIDC_CLIENT_SECRET=<client secret>
+OIDC_SCOPES=openid profile email groups
+OIDC_LABEL=voidAuth
+OIDC_ALLOWED_GROUPS=opengym
+```
+
+**Pocket ID.** OIDC Clients → Add, callback URL as above. Pocket ID clients can be public (PKCE
+only, leave the secret out); groups come with the `groups` scope, and "Allowed user groups" on the
+client already limits who Pocket ID lets through.
+
+```bash
+OIDC_ISSUER=https://id.example.com
+OIDC_CLIENT_ID=<client id>
+OIDC_SCOPES=openid profile email groups
+OIDC_LABEL=Pocket ID
+OIDC_ALLOWED_GROUPS=opengym
+```
+
+**If it does not work.** Admin → Identity provider says whether the discovery document and the
+keys came through. "the discovery document names another issuer": `OIDC_ISSUER` has to be the
+exact `issuer` in `/.well-known/openid-configuration` (a trailing slash does not matter, a path
+does). A sign-in that comes back with "could not verify" is in the activity log as
+`auth.oidc.fail` with the check: `signature` or `alg` is usually an HS256 client (give it a
+signing key), `audience` a client id mismatch, `expired` a clock that is off on one of the two
+machines. "came from another tab" means the callback arrived in a browser without the cookie from
+the start, often a redirect URI pointing at another host name than the one you opened.
 
 ## 5. Fitting it into an existing stack
 
@@ -600,7 +797,56 @@ with root squash, or a TrueNAS dataset whose ACL maps root away, refuses those w
 API log says `EACCES` or `EPERM`. Give the dataset to root, or run `api` with `user: "568:568"`
 (TrueNAS's `apps` user, say) and make `data/` that user's first. Coach providers with an API key
 work either way; only the in-container CLI runtimes (`API_TARGET=coach`) need root. Your backup
-job reads `data/` as root, or as that user.
+job reads `data/` as root, or as that user. To lock the containers down further on any host, see
+[Hardening the containers](#hardening-the-containers-optional).
+
+### Hardening the containers (optional)
+
+The defaults keep things simple. The `web` container already runs as an unprivileged user (uid
+101), and `api` runs as root so the Coach's in-container runtimes can drop to their own user. If
+you don't use those (`API_TARGET=coach`), you can run both with no root, no capabilities and a
+read-only filesystem. Put this in a `compose.override.yml` next to `docker-compose.yml`; Compose
+reads it on its own:
+
+```yaml
+services:
+  api:
+    user: "1000:1000"          # the host user that owns data/
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  web:
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+      - /var/cache/nginx:uid=101,gid=101
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+```
+
+Three things to get right:
+
+**`data/` has to belong to that user before the first start.** Create it yourself and give it to
+the uid in `user:`: `mkdir data && sudo chown 1000:1000 data` (no `chown` needed if you are that
+user; `id -u` tells you). If Docker creates it, it is root's, and the API restarts in a loop with
+`EACCES: permission denied, open '/data/secret'`. On an existing instance the files are root's
+too: `docker compose down`, `sudo chown -R 1000:1000 data`, then `docker compose up -d`. Profiles,
+passkeys and sessions carry over.
+
+**The `web` tmpfs mounts need `uid=101,gid=101`.** nginx renders its config into
+`/etc/nginx/conf.d` when the container starts, and a tmpfs is mounted as root. Without the owner,
+the log says `/etc/nginx/conf.d is not writable`, and the container keeps running with nothing
+answering on its port. Besides that folder, nginx only writes to `/tmp` and `/var/cache/nginx`,
+and the API only to `data/` and `/tmp`.
+
+**The Coach.** Providers with an API key keep working as before. If you build the `coach` image
+for its CLI runtimes, leave the `api` part out: the API has to run as root with the capabilities
+it needs to switch those jobs to their own user.
+
+Nothing else changes: `NGINX_PORT` can stay 80 with `cap_drop: [ALL]`, for the reason given
+above.
 
 ### Serving openGym under a subpath
 
@@ -652,7 +898,7 @@ location /gym/ {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 48m;           # photos and videos of custom exercises
+    client_max_body_size 112m;           # photos and videos of custom exercises
     proxy_read_timeout 300s;            # a Coach request can take minutes
 }
 ```
@@ -675,7 +921,7 @@ location /gym/ {
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
-    client_max_body_size 48m;
+    client_max_body_size 112m;
     proxy_read_timeout 300s;
 }
 ```
@@ -713,7 +959,8 @@ phone only** on (or for a server from before v1.4.4, whose `/api/config` does no
 The file is uploaded to this server and stored under
 `./data/uploads/<profile id>/`, named by its SHA-256. Only its owner can download it again — no
 admin route, no Coach, no MCP tool (it is told how many sets were filmed, nothing more), no
-share card, PDF or shared plan reads it. It is on by default, with these limits, all
+PDF or shared plan reads it, and a share card only shows a workout photo you picked for it
+yourself, drawn on your device. It is on by default, with these limits, all
 set in `.env`:
 
 | Variable | Default | Meaning |
@@ -722,12 +969,13 @@ set in `.env`:
 | `MEDIA_QUOTA_MB` | `200` | space per profile; `0` = no cap |
 | `MEDIA_IMAGE_MAX_MB` | `2` | a photo after the app shrank it to 1600 px, and every thumbnail |
 | `MEDIA_GIF_MAX_MB` | `8` | an animated GIF |
-| `MEDIA_VIDEO_MAX_MB` | `40` | a video, as recorded — the app does not re-encode videos |
+| `MEDIA_VIDEO_MAX_MB` | `100` | a video as kept: the app first shrinks one over 12 MB to 1280 px where the browser can write MP4 (Safari, Chrome), and one over this cap where it can only write WebM; a clip it cannot shrink goes up as recorded |
 | `MEDIA_VIDEO_MAX_SEC` | `60` | a video's length |
+| `MEDIA_AUDIO_MAX_MB` | `2` | a sound of one's own for the rest timer: the app keeps it as a WAV of at most 30 s (1.3 MB) |
 | `MEDIA_GC_GRACE_DAYS` | `14` | how long a file nobody uses any more is kept |
 | `MEDIA_UPLOADS_PER_HOUR` | `600` | uploads per profile per hour; at most two run at once |
 | `MEDIA_MIN_FREE_MB` | `512` | uploads are refused while the disk under `./data` has less free; `0` = no floor |
-| `MEDIA_UPLOAD_MAX` | `48m` | the web container's body limit on `/api/media/` (nginx syntax); keep it above `MEDIA_VIDEO_MAX_MB` |
+| `MEDIA_UPLOAD_MAX` | `112m` | the web container's body limit on `/api/media/` (nginx syntax); keep it above `MEDIA_VIDEO_MAX_MB` |
 
 Every MB here is 1024 × 1024 bytes. The API reads the `MEDIA_*` caps; the app gets them from
 `/api/config` and refuses a file the server would refuse before uploading it.
@@ -784,7 +1032,7 @@ tar czf opengym-backup-$(date +%F).tar.gz --exclude=data/uploads data/
 
 Restored without them, every profile is intact, and an exercise whose file is gone shows a
 placeholder until one of its owner's devices — each keeps its own copy — uploads it again. When
-you move openGym to another server, copy the whole `data/`, `uploads/` included; each person can
+you move openGym to another server, copy the whole `data/`, `uploads/` and `shared/` included; each person can
 also carry their own through Settings → Data & backup → *Export with photos & videos* and import it there.
 
 If you enabled the AI Coach with the Codex provider, note what this archive deliberately does
@@ -884,6 +1132,88 @@ link-local. Every signed-in user can then make the server call into your network
 instances whose users you trust. Connections live in `data/integrations/`, the URL and the signing
 secret encrypted with a key from `data/secret`. Payloads, signatures and retries are in
 [INTEGRATIONS.md](INTEGRATIONS.md).
+
+### The community library (`LIBRARY`)
+
+```
+LIBRARY=on
+```
+
+turns on Community: people can share exercises, plans, sounds, gym profiles, tips, looks and
+measurement fields with everyone on this server, one item at a time after a consent, and others
+take a copy into their own profile. Off by default: then there are no routes and nothing of it in
+the app. Items live in `data/shared/items.json` (with `items.json.bak`), their files in
+`data/shared/media/`, apart from `data/uploads/`, and removed files on `data/shared/blocklist.json`.
+Put `data/shared/` in your backups with the rest of `data/`.
+
+```
+SHARE_REVIEW=on              # every new item (and new version) waits for an admin's approval
+SHARE_PERSONAL_MEDIA=on      # workout photos, progress photos and form videos can be shared too (always reviewed)
+SHARE_TYPES=sound,exercise   # only these kinds (default: all of them)
+SHARE_QUOTA_MB=50            # per person, across everything they share; 0 = no cap
+SHARE_VIDEO_MAX_MB=25        # tighter than private uploads: many people load a shared video
+SHARE_AUTOHIDE_REPORTS=3     # reports from different people before an item steps out of sight
+SHARE_ITEMS_PER_TYPE=50      # per person and kind
+SHARE_GC_GRACE_DAYS=14       # a withdrawn item's files stay this long
+SHARING=off                  # closes the library even with LIBRARY=on
+```
+
+Moderation is in the admin dashboard (card Community): reported items, items waiting for review,
+and everything, with approve, hide, restore, remove and pausing sharing for a person, each with a
+reason in the activity log. Removing deletes the files from `data/shared/media/` and from the
+upload folder of everyone who took a copy, and blocks them by checksum. The licensed exercise media
+of the built-in catalogue can never be shared: `api/library/catalogue-hashes.json` lists the
+SHA-256 of every catalogue file (`node scripts/catalogue/media-hashes.mjs` makes it from the bytes
+alone). As the host you answer for what people share: say in your terms how to report something
+and that you remove it when told. Details: [dev/SHARED-LIBRARY-API.md](dev/SHARED-LIBRARY-API.md).
+
+### Trainers and gyms (`TRAINERS`) and what admins see (`ADMIN_DATA_VIEW`)
+
+```
+TRAINERS=on
+```
+
+turns on gyms (studios), gym leads and trainers. An admin creates gyms in the admin dashboard and
+gives people the lead or trainer role, or allows someone to train freely without a gym. A trainer
+hands out a code (or its QR), and a member decides on a consent screen, per category, what that
+trainer may see, suggest or change. With a gym trainer the gym lead gets a row of its own, never
+more than see, and the member can switch any category off. The member can change it or
+disconnect any time, and it counts on the trainer's next request. Everything lives in
+`data/org.json` (with `org.json.bak`) and one sharing log per member in `data/share/`; put both in
+your backups. Off by default: then none of it shows anywhere.
+
+```
+TRAINERS_LEAD_ACCESS=row     # row (default) | mirror | none
+SHARE_LOG_DAYS=365           # how long a member's sharing log keeps its lines, 0 = forever
+```
+
+`TRAINERS_LEAD_ACCESS` decides how the gym lead sees a member: `row` is its own consent row,
+pre-filled from the trainer's read levels; `mirror` always shows the lead what the trainer sees
+(capped at see); `none` shows the lead names only. Details and the API are in
+[TRAINERS.md](TRAINERS.md).
+
+Trainers and gym leads get the trainer dashboard (Settings → Account → Trainer dashboard). A
+trainer's change to a member's plan or weigh-ins is written on the server and reaches the
+member's devices on their next sync check like a change from another device; the member can undo
+each one for 30 days. Members are told by push when a connection is made or their sharing
+changes, so give the server push keys as for reminders (it does without, the notice in the app
+stays). To fill the nutrition category from openNutrition:
+
+```
+NUTRITION_SOURCE=opennutrition
+NUTRITION_URL=https://nutrition.example.com
+```
+
+Since 1.4.5 the admin dashboard no longer shows anyone's workouts or weigh-ins: the user detail
+has counts, storage and last sync only. The data is still readable on disk by whoever runs the
+server, just not in the app. For a small instance that liked the old view:
+
+```
+ADMIN_DATA_VIEW=on
+```
+
+brings back the workout history and the weigh-ins, and every look is written to the activity log
+and to that member's own sharing log.
 
 ## 8. Updating
 
@@ -1078,6 +1408,7 @@ browser (see section 2).
 | No Admin dashboard in Settings, so no AI Coach either | Nobody is admin yet. Put your **Settings → Account → Account ID** in `ADMIN_UIDS`, `docker compose up -d`, reload. See [§4](#4-multiple-users). |
 | Under a subpath: the page loads but no profile can be created, or you sign up and are "not signed in" | `BASE_PATH` doesn't match what the proxy does, or `proxy_cookie_path` rewrote the session cookie. See [nginx under /gym](#nginx-under-gym-both-ways). |
 | Want to reset a stuck login | Delete the cookie in your browser; sessions are just signed cookies. |
+| Docker Desktop (Windows, WSL): signed out after every PC restart, fine after `docker compose down && docker compose up -d` | Docker Desktop starts the containers before a bind mount from the Windows drive (`./data` under `C:\`) is ready, so the API finds no `data/secret`, makes a new one, and every session dies with the old one. Use a named volume (`- opengym-data:/data` under `api`, plus `volumes: { opengym-data: {} }` at the bottom). Moving to a named volume starts empty: back up in the app first, then restore. |
 | The app says "Your server no longer accepts this phone" (or "this browser") | The server answered 401. Usual causes: "sign out everywhere" was used, the account was disabled, `data/secret` was lost or replaced when the stack was moved (every session and pairing dies with it), or a proxy with its own login rejects requests that carry `Authorization: Bearer`. Nothing on the device is lost: pair the phone again (browser: Settings → "Pair the mobile app"), or sign in again in the browser, and what the device kept is merged into the account. |
 | The app says the server "answered with something other than openGym (HTTP 200)" | Something other than the API answered `/api/*` with a success page — an auth proxy's sign-in page, or a catch-all route serving `index.html`. Every API answer is JSON; forward `/api/*` to the API unchanged. |
 | The app says "Your server answered with an error (HTTP …)" | The code is what the server or its proxy sent: 502/504 usually means the API container is down or unreachable from `web`, 413 that the proxy's upload limit is too small. Changes stay on the device and go through once the server answers. |

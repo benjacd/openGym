@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
-import { EXDB } from './lib/exercises.js'
+import { EXDB } from './lib/exercises.ts'
 import { exercisePicker, swapActiveWorkoutExercise } from './sheets.jsx'
 import { bindUI } from './components/ui.jsx'
 import { sameMuscleFirst } from './lib/similar-exercises.js'
@@ -137,7 +137,7 @@ it('shows a labelled suggestions section for Dead Hang Stretch with a gym profil
   expect(section.querySelectorAll('.item')).toHaveLength(3)
   expect(section.textContent).not.toContain('dead hang stretch')
   // the list under the suggestions is the same-muscle one the swap opened on (#473)
-  expect([...host.querySelectorAll('h4.sec')].map(h => h.textContent)).toContain('Same muscle: lats')
+  expect([...host.querySelectorAll('h4.sec')].map(h => h.textContent)).toContain('Same muscle: Lats')
 })
 
 describe('gym selection in a swap', () => {
@@ -197,5 +197,14 @@ describe('gym selection in a swap', () => {
     expect(host.textContent).toContain('Search results')
     expect(rows(host).length).toBeGreaterThan(0)
     expect(rows(host).some(s => s.startsWith('Biceps'))).toBe(true)
+  })
+})
+
+// QA 1.4.7: "Replacing barbell bench press": the name lower-case in the middle of a sentence.
+describe('the picker\'s "Replacing …" line', () => {
+  it('names the replaced exercise the way lists show it', () => {
+    exercisePicker(() => {}, { like: '0025' })
+    const host = renderTop()
+    expect([...host.querySelectorAll('p.small')].map(p => p.textContent)).toContain('Replacing Barbell Bench Press')
   })
 })

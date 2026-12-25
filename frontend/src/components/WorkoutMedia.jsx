@@ -15,7 +15,7 @@ import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { workoutMediaOf, WORKOUT_MEDIA_MAX } from '../lib/media-refs.js'
 import { addWorkoutMedia, removeWorkoutMedia } from '../lib/workout-media.js'
-import { sameWorkout } from '../lib/workout-date.js'
+import { sameWorkout } from '../lib/workout-date.ts'
 import { syncMedia } from '../lib/media-sync.js'
 import { useMediaPicker } from './CustomMediaField.jsx'
 import { CustomThumb, MediaView } from './CustomMedia.jsx'
@@ -23,8 +23,8 @@ import { workoutSetVideos } from '../lib/set-videos.js'
 import { openWorkoutSetVideo } from './SetVideo.jsx'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
-import { exOr } from '../lib/exercises.js'
-import { exerciseNameText } from '../lib/format.js'
+import { exOr } from '../lib/exercises.ts'
+import { exerciseNameText } from '../lib/format.ts'
 
 const toast = m => useUI.getState().toast(m)
 
@@ -56,7 +56,7 @@ export default function WorkoutMediaSection({ w, hint = false }) {
   const update = useStore(s => s.update)
   const user = useStore(s => s.user)
   const config = useStore(s => s.config)
-  const { pick, busy, warning, note, storable, showAdd: pickerShowsAdd, canAdd: pickerCanAdd } = useMediaPicker()
+  const { pick, busy, busyLabel, warning, note, storable, showAdd: pickerShowsAdd, canAdd: pickerCanAdd } = useMediaPicker()
   const fileRef = useRef(null)
   if (!rec) return null
   const list = workoutMediaOf(rec)
@@ -113,7 +113,7 @@ export default function WorkoutMediaSection({ w, hint = false }) {
       {showAdd && room > 0 && (
         <button type="button" className="wmedia-add" disabled={!canAdd} onClick={() => fileRef.current?.click()}>
           <Icon name={busy ? 'image' : 'plus'} />
-          <span>{busy ? t('Loading…') : t('Add photo or video')}</span>
+          <span>{busy ? busyLabel : t('Add photo or video')}</span>
         </button>
       )}
     </div>}

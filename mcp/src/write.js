@@ -15,9 +15,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { dataDir, getUser } from './state.js'
-import { exOr, EXIDX, BODYPARTS } from '../../frontend/src/lib/exercises.js'
-import { MUSCLES, exerciseMuscleSnapshot } from '../../frontend/src/lib/muscles.js'
-import { POLICIES_FOR } from '../../frontend/src/lib/progression.js'
+import { exOr, EXIDX, BODYPARTS } from '../../frontend/src/lib/exercises.ts'
+import { MUSCLES, exerciseMuscleSnapshot } from '../../frontend/src/lib/muscles.ts'
+import { POLICIES_FOR } from '../../frontend/src/lib/progression.ts'
 import { PYRAMID_MAX, MAX_PYRAMID_SETS, normalizePyramid, normalizePyramidRest, normalizePyramidWeight, flatFromPyramid } from '../../frontend/src/lib/pyramid.js'
 
 export const apiBase = () => (process.env.OPENGYM_URL || 'http://localhost:8080').replace(/\/+$/, '')
@@ -427,8 +427,8 @@ export const editCustomExercisesTool = {
 }
 
 export const createRoutineTool = {
-  name: 'create_routine',
-  description: 'Create a new routine from a name and the same ops edit_routine takes (add exercises, then link neighbours with superset). It is NOT put on the weekly plan (use assign_weekday for that), so it suits sessions done at home or on demand. Previews by default; apply: true writes through the running server.',
+  name: 'create_routine_from_ops',   // upstream has its own create_routine, which needs OPENGYM_TOKEN
+  description: 'Create a new routine (no paired token needed) from a name and the same ops edit_routine takes (add exercises, then link neighbours with superset). It is NOT put on the weekly plan (use assign_weekday for that), so it suits sessions done at home or on demand. Previews by default; apply: true writes through the running server.',
   schema: {
     name: z.string(),
     emoji: z.string().optional().describe('an app icon name, e.g. figureStrength, legs, barbell, bolt'),

@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Workout from './Workout.jsx'
 import { DEF, useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { EXIDX } from '../lib/exercises.js'
+import { EXIDX } from '../lib/exercises.ts'
 
-vi.mock('../lib/sound.js', () => ({ beep: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn(), restOver: vi.fn() }))
+vi.mock('../lib/sound.js', () => ({ prepareAudio: vi.fn(), beep: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn(), unlock: vi.fn(), restOver: vi.fn() }))
 vi.mock('../lib/api.js', () => ({ api: vi.fn(() => Promise.resolve({})) }))
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -65,7 +65,7 @@ describe('dumbbell weight column', () => {
 describe('stepper over owned dumbbells', () => {
   const RACK = [3, 6, 8, 9, 11, 13, 15, 17, 18, 19, 21, 24]
   const weightOf = () => container.querySelector('.stp input').value
-  const tap = label => act(() => container.querySelector('.stp [aria-label="' + label + '"]').click())
+  const tap = label => act(() => container.querySelector('.stp [aria-label*=": ' + label + '"]').click())
 
   it('walks the bells you own', () => {
     mount([entry('0294', [work(9)], { inc: 2 })], { dumbbells: { kg: { weights: RACK, _ts: 1 } } })

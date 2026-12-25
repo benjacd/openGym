@@ -8,8 +8,10 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { useStore } from '../store/useStore.js'
-import { startFlow } from '../sheets.jsx'
+import { startFlow, dayOverrideSheet } from '../sheets.jsx'
+import { startPickerSheet } from '../components/StartSheets.jsx'
 import Home from './Home.jsx'
+import { todayISO } from '../lib/format.ts'
 
 const nav = vi.fn()
 vi.mock('react-router-dom', () => ({ useNavigate: () => nav }))
@@ -17,6 +19,8 @@ vi.mock('../sheets.jsx', () => ({
   starterPlanSheet: vi.fn(), bwSheet: vi.fn(), goalSheet: vi.fn(), dayOverrideSheet: vi.fn(),
   calendarSheet: vi.fn(), startFlow: vi.fn(), bwDeltaColor: () => '', weighInsSheet: vi.fn(),
 }))
+
+vi.mock('../components/StartSheets.jsx', () => ({ startPickerSheet: vi.fn(), startOrPreview: vi.fn() }))
 
 const routines = [{ id: 'r1', name: 'Push', emoji: null, ex: [{ id: '0025' }] }]
 
@@ -48,10 +52,10 @@ describe('Home — the way to the Start screen when a plan already owns today', 
     expect(door()).toBeTruthy()
   })
 
-  it('opens the Start screen without starting anything', () => {
+  it('opens the start picker (#930) without starting anything', () => {
     setS(); mount()
     act(() => { door().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
-    expect(nav).toHaveBeenCalledWith('/workout')
+    expect(startPickerSheet).toHaveBeenCalled()
     expect(startFlow).not.toHaveBeenCalled()
   })
 
@@ -82,5 +86,27 @@ describe('Home — the way to the Start screen when a plan already owns today', 
     const row = host.querySelector('.today-row')
     expect(row.querySelector('.ttl').textContent).toBe('Push (in progress)')
     expect(row.querySelector('.tag').textContent).toBe('Resume')
+  })
+})
+
+// #1974: rotation mode has no week strip and the today row starts the plan, so a day changed for
+// today needs its own way back to the day sheet ("Back to weekly plan" lives there).
+describe('Home — a today override in rotation mode', () => {
+  const change = () => [...host.querySelectorAll('button')].find(b => b.textContent.includes('Change today’s plan'))
+  const rot = over => setS({ scheduleMode: 'rotation', week: {}, queue: null, rotation: null, ...over })
+
+  it('offers "Change today’s plan" and opens today’s day sheet', () => {
+    dayOverrideSheet.mockClear()
+    rot({ dayPlan: { [todayISO()]: 'r1' } }); mount()
+    act(() => { change().dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(dayOverrideSheet).toHaveBeenCalledWith(todayISO())
+    expect(startFlow).not.toHaveBeenCalled()
+  })
+
+  it('stays away without an override, and in weekly mode where the strip does the job', () => {
+    rot({}); mount()
+    expect(change()).toBeFalsy()
+    setS({ scheduleMode: null, dayPlan: { [todayISO()]: 'r1' } }); mount()
+    expect(change()).toBeFalsy()
   })
 })

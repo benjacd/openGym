@@ -26,6 +26,7 @@ const mocks = vi.hoisted(() => {
     return { ok: true, health: state.health }
   })
   state.disableRead = vi.fn(async kind => { state.health = { ...state.health, [kind === 'hr' ? 'readHr' : 'readWeight']: false }; return state.health })
+  state.allowBirthDate = vi.fn(async () => {})
   state.menuSheet = vi.fn()
   state.toast = vi.fn()
   return state
@@ -60,6 +61,7 @@ vi.mock('../lib/health-sync.js', () => ({
   onHealthChange: () => () => {},
   enableRead: (...a) => mocks.enableRead(...a),
   disableRead: (...a) => mocks.disableRead(...a),
+  allowBirthDate: (...a) => mocks.allowBirthDate(...a),
 }))
 vi.mock('./MobileOnboarding.jsx', () => ({ ConnectSheet: () => null }))
 vi.mock('../sheets.jsx', () => ({
@@ -77,7 +79,7 @@ beforeEach(() => {
   mocks.status = { status: 'available', granted: false }
   mocks.health = { on: false, written: {}, error: null }
   mocks.readGrant = true
-  for (const k of ['enableHealth', 'disableHealth', 'openHealthConnect', 'menuSheet', 'toast', 'enableRead', 'disableRead']) mocks[k].mockClear()
+  for (const k of ['enableHealth', 'disableHealth', 'openHealthConnect', 'menuSheet', 'toast', 'enableRead', 'disableRead', 'allowBirthDate']) mocks[k].mockClear()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -171,10 +173,42 @@ describe('Settings — Apple Health', () => {
     expect(mocks.menuSheet.mock.calls[0][0].title).toBe('Stop writing to Apple Health?')
   })
 
+  // The Apple Watch's Zones page (#1108): the age from Apple Health, asked for from here too.
+  it('switches the watch’s heart-rate zones, asking for the birth date when on, on the iPhone only', async () => {
+    await mount()
+    const zones = () => row('Birth date, for heart-rate zones').querySelector('[role="switch"]')
+    expect(zones().getAttribute('aria-checked')).toBe('true')
+    await act(async () => { zones().click() })
+    expect(JSON.parse(localStorage.getItem('gym_watch_v1')).show.zones).toBe(false)
+    expect(mocks.allowBirthDate).not.toHaveBeenCalled()
+    await act(async () => { zones().click() })
+    expect(JSON.parse(localStorage.getItem('gym_watch_v1')).show.zones).toBe(true)
+    expect(mocks.allowBirthDate).toHaveBeenCalledTimes(1)
+    mocks.android = true
+    mocks.status = { status: 'available', granted: false }
+    await mount()
+    expect(row('Birth date, for heart-rate zones')).toBeFalsy()
+  })
+
+  // watch-apple (#1108 review): the row belongs to the Apple Watch, so it goes with the Watch module.
+  it('leaves the birth date row out with the Watch module off', async () => {
+    mocks.S.modules = { watch: false }
+    await mount()
+    expect(appleSwitch()).toBeTruthy()
+    expect(row('Birth date, for heart-rate zones')).toBeFalsy()
+  })
+
   it('is not there on an iPhone without Apple Health', async () => {
     mocks.status = { status: 'unsupported', granted: false, platform: 'ios' }
     await mount()
     expect(appleSwitch()).toBeUndefined()
+  })
+
+  // The "Export & import" tutorial stops on Data & backup: its health stop is the row that leads here.
+  it('gives the tour its health stop on Data & backup', async () => {
+    await act(async () => { root.render(<Settings page="data" />) })
+    await act(async () => { await Promise.resolve(); await Promise.resolve() })
+    expect(host.querySelector('[data-tour="data-health"]').textContent).toContain('Apple Health')
   })
 })
 
@@ -220,5 +254,29 @@ describe('Settings — reading back', () => {
     await act(async () => { sw('Weigh-ins from other apps').click() })
     expect(mocks.disableRead).toHaveBeenCalledWith('weight')
     expect(mocks.menuSheet).not.toHaveBeenCalled()
+  })
+})
+
+// v1.4.7, Google Play review 2026-12-11: the Play build declares fewer read permissions and the
+// native status lists the ones it has; the page offers only those.
+describe('Settings — a build with fewer Health Connect permissions (Play)', () => {
+  const PLAY = ['heartRate', 'weight', 'bodyFat', 'leanMass', 'exercise']
+
+  it('hides the vitals switch and offers body fat and lean mass only', async () => {
+    mocks.status = { status: 'available', granted: false, available: PLAY }
+    // Turned on in a build that had them: shown as off, never as a switch that cannot work.
+    mocks.health = { on: false, written: {}, error: null, readVitals: true, readBody: true }
+    await mount()
+    expect(row('Sleep, resting heart rate, HRV and steps')).toBeUndefined()
+    expect(row('Body composition from your scale').textContent).toContain('Body fat and lean mass, as your scale saved them')
+    expect(row('Body composition from your scale').textContent).not.toContain('bone mass')
+    expect(row('Runs, rides and matches from other apps')).toBeTruthy()
+  })
+
+  it('a build that declares them all looks as before', async () => {
+    mocks.status = { status: 'available', granted: false, available: [...PLAY, 'boneMass', 'bodyWater', 'bmr', 'sleep', 'restingHeartRate', 'hrv', 'steps', 'history'] }
+    await mount()
+    expect(row('Sleep, resting heart rate, HRV and steps')).toBeTruthy()
+    expect(row('Body composition from your scale').textContent).toContain('bone mass')
   })
 })

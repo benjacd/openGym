@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { buildLoggedWorkout, appendLoggedWorkout, resolveExercise, findDuplicate } from './log-workout.js'
-import { setLabel, workoutVolume, setsDone } from './history.js'
-import { best1RM } from './onerm.js'
-import { mergeStates, stampChange } from './sync-merge.js'
+import { buildLoggedWorkout, appendLoggedWorkout, resolveExercise, findDuplicate } from './log-workout.ts'
+import { setLabel, workoutVolume, setsDone } from './history.ts'
+import { best1RM } from './onerm.ts'
+import { mergeStates, stampChange } from './sync-merge.ts'
 
 // Pinned to an evening, local time, so "today" and "now" mean the same thing on every machine.
 const NOW = new Date('2026-10-20T19:30:00').getTime()
@@ -48,10 +48,10 @@ describe('what the user said becomes the workout Finish would have saved', () =>
   })
 
   it('a name the catalogue spells twice is a question with both answers, not the first of them', () => {
-    const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'lever chest press', sets: [{ reps: 10, weight: 40 }] }] })
+    const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'ez barbell spider curl', sets: [{ reps: 10, weight: 40 }] }] })
     expect(r.workout).toBeUndefined()
-    expect(r.problems[0].candidates.map(c => c.id)).toEqual(['0576', '0577'])
-    expect(r.problems[0].candidates[0]).toMatchObject({ name: 'lever chest press', equipment: 'leverage machine' })
+    expect(r.problems[0].candidates.map(c => c.id)).toEqual(['0454', '1628'])
+    expect(r.problems[0].candidates[0]).toMatchObject({ name: 'ez barbell spider curl', equipment: 'ez barbell' })
   })
 
   it('a name nothing matches offers the closest entries instead of inventing an exercise', () => {
@@ -376,5 +376,105 @@ describe('found in review, round 3', () => {
     expect(S.workouts.map(w => w.id)).toEqual([r.workout.id, 'w-app'])
     expect(r.workout.prs).toEqual(['0025'])
     expect(S.workouts[1].prs).toEqual([])
+  })
+})
+
+describe('cardio (#942): minutes at a speed, as a cardio set finished on the phone', () => {
+  it('"20 min treadmill walk, 3.5 mph, incline 7": km/h stored, the grade on the half percent, no badge, no volume', () => {
+    const S = profile({ unit: 'lb' })
+    const r = build(S, { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 20, speed: 3.5, incline: 7.2, rpe: 7 }] }] })
+    expect(r.problems).toBeUndefined()
+    const e = r.workout.entries[0]
+    expect(e.id).toBe('3666')
+    expect(e.target).toEqual({ id: '3666', mode: 'cardio' })
+    expect(e.sets).toEqual([{ min: 20, speed: 5.63, incline: 7, rpe: 7, done: true }])
+    expect(r.workout.vol).toBe(0)
+    expect(setLabel(e.id, e.sets[0], e.target, 'mph')).toMatch(/^20 min @ 3\.5 mph/)
+    const added = appendLoggedWorkout(S, r, { now: NOW })
+    expect(added.workout.prs).toEqual([])
+    expect(S.exWeights).toEqual({})
+  })
+  it('a distance stands in for the speed; km/h is the default for a kg profile; no speed reads as 0', () => {
+    const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 30, distance: 5 }, { minutes: 10 }] }] })
+    expect(r.workout.entries[0].sets).toEqual([{ min: 30, speed: 10, km: 5, done: true }, { min: 10, speed: 0, done: true }])
+  })
+  it('refuses what a cardio set is not, and minutes on a lift', () => {
+    const p = (sets, ex = 'treadmill') => build(profile(), { date: TODAY, exercises: [{ exercise: ex, sets }] }).problems?.[0]?.problem || ''
+    expect(p([{ minutes: 20, weight: 10 }])).toMatch(/not weight/)
+    expect(p([{ minutes: 20, reps: 10 }])).toMatch(/not reps/)
+    expect(p([{ minutes: 2.5 }])).toMatch(/whole minutes/)
+    expect(p([{ minutes: 20, speed: 8, distance: 3 }])).toMatch(/not both/)
+    expect(p([{ minutes: 20, speed: 80 }])).toMatch(/km\/h/)
+    expect(p([{ minutes: 20, failure: true }])).toMatch(/failure/)
+    expect(p([{ minutes: 20 }], 'bench press')).toMatch(/cardio exercises/)
+  })
+  it('the session holds its timed minutes, and a length too short for them is a question', () => {
+    const long = build(profile(), { date: '2026-10-18', exercises: [{ exercise: 'treadmill', sets: [{ minutes: 120, speed: 5 }] }] })
+    expect(long.workout.end - long.workout.start).toBe(120 * 60000)
+    const short = build(profile(), { date: '2026-10-18', durationMin: 30, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 45 }] }] })
+    expect(short.problems[0].field).toBe('durationMin')
+  })
+  it('a lifting description keeps the id it always had', () => {
+    expect(build(profile(), curls()).workout.id).toBe(build(profile(), curls()).workout.id)
+    const a = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 20 }] }] }).workout.id
+    const b = build(profile(), { date: TODAY, exercises: [{ exercise: 'treadmill', sets: [{ minutes: 21 }] }] }).workout.id
+    expect(a).not.toBe(b)
+  })
+})
+
+describe('the user\'s own exercises (#1595, #1596)', () => {
+  it('newCustomExercise: one id per name, the body part given or read off the name', async () => {
+    const { newCustomExercise } = await import('./log-workout.ts')
+    const a = newCustomExercise('  Tindeq half crimp pull ', 'lower arms').custom
+    expect(a).toMatchObject({ n: 'Tindeq half crimp pull', bp: 'lower arms', custom: true, eq: 'custom' })
+    expect(newCustomExercise('tindeq  HALF crimp pull', 'back').custom.id).toBe(a.id)
+    expect(newCustomExercise('Frobnicator').problem).toMatch(/needed for a new exercise/)
+    expect(newCustomExercise('x'.repeat(100), 'back').custom.n).toHaveLength(80)
+  })
+  it('a long name finds the exercise it made again instead of making it twice', () => {
+    const long = 'Tindeq 20 mm half crimp max pull on the left hand then the right hand, ten seconds each'
+    const S = profile()
+    const first = build(S, { date: TODAY, exercises: [{ exercise: long, createCustom: true, bodyPart: 'lower arms', sets: [{ reps: 1 }] }] })
+    appendLoggedWorkout(S, first, { now: NOW })
+    expect(resolveExercise(S, long)).toMatchObject({ id: first.customEx[0].id, custom: true })
+  })
+  it('create_custom never makes an exercise of a name the library spells twice', () => {
+    const r = build(profile(), { date: TODAY, exercises: [{ exercise: 'ez barbell spider curl', createCustom: true, sets: [{ reps: 8 }] }] })
+    expect(r.problems[0].field).toBe('exercises[0].exercise')
+    expect(r.problems[0].candidates.length).toBeGreaterThan(1)
+  })
+  it('createCustomExercise: made with its details, nothing else touched', async () => {
+    const { createCustomExercise } = await import('./log-workout.ts')
+    const S = profile()
+    const r = createCustomExercise(S, { name: 'Tindeq half crimp pull', body_part: 'lower arms', equipment: 'body weight', description: 'Pull for 10 s.', primary_muscles: ['forearm'], secondary_muscles: ['forearm', 'biceps'] })
+    expect(r.problems).toBeUndefined()
+    expect(r.exercise).toMatchObject({ n: 'Tindeq half crimp pull', bp: 'lower arms', eq: 'body weight', desc: 'Pull for 10 s.', tg: 'forearm', primaries: ['forearm'], secondaries: ['biceps'], mv: 2 })
+    expect(S.customEx).toHaveLength(1)
+    expect(S.workouts).toHaveLength(0)
+    // The same name again, in another case: refused with the id.
+    const again = createCustomExercise(S, { name: 'TINDEQ half crimp pull' })
+    expect(again.problems[0].candidates[0].id).toBe(r.exercise.id)
+  })
+  it('refuses what the library has, what means several, junk details, and a name over 80', async () => {
+    const { createCustomExercise } = await import('./log-workout.ts')
+    const { EXIDX } = await import('./exercises.ts')
+    const S = profile()
+    const before = JSON.stringify(S)
+    const fields = input => createCustomExercise(S, input).problems?.map(p => p.field)
+    expect(fields({ name: EXIDX['0043'].n })).toEqual(['name'])
+    expect(fields({ name: 'ez barbell spider curl' })).toEqual(['name'])
+    expect(fields({ name: 'Frobnicator' })).toEqual(['body_part'])
+    expect(fields({ name: 'Frobnicator', body_part: 'back', equipment: 'spaceship' })).toEqual(['equipment'])
+    expect(fields({ name: 'Frobnicator', body_part: 'back', primary_muscles: ['wings'] })).toEqual(['muscles'])
+    expect(fields({ name: 'x'.repeat(81), body_part: 'back' })).toEqual(['name'])
+    expect(fields({ name: '   ' })).toEqual(['name'])
+    expect(JSON.stringify(S)).toBe(before)
+  })
+  it('a name whose exercise was renamed since still holds its id', async () => {
+    const { createCustomExercise, newCustomExercise } = await import('./log-workout.ts')
+    const { custom } = newCustomExercise('Frobnicator', 'back')
+    const S = profile({ customEx: [{ ...custom, n: 'Frob row' }] })
+    const r = createCustomExercise(S, { name: 'Frobnicator', body_part: 'back' })
+    expect(r.problems[0].candidates[0]).toEqual({ id: custom.id, name: 'Frob row' })
   })
 })

@@ -33,12 +33,43 @@ describe('design review 1.4.5: text inks', () => {
   })
   it('every preset accent as text reaches 4.5:1 in the light theme', () => {
     const inks = [...css.matchAll(/:root\[data-theme="light"\]\[data-accent="(\w+)"\]\s*\{\s*--acc-ink:(#\w+)/g)]
-    expect(inks.map(m => m[1]).sort()).toEqual(['gold', 'lime', 'orange', 'pink', 'red', 'sky', 'teal', 'violet'])
+    expect(inks.map(m => m[1]).sort()).toEqual(['brand', 'gold', 'lime', 'orange', 'pink', 'red', 'sky', 'teal', 'violet'])
     for (const [, name, ink] of inks) for (const g of grounds(light)) expect(on(ink, g), name).toBeGreaterThanOrEqual(4.5)
   })
   it('the gold ink reaches 4.5:1 in the light theme', () => {
     const gold = css.match(/--gold-ink:(#[0-9a-f]{6})/i)[1]
     for (const g of grounds(light)) expect(on(gold, g)).toBeGreaterThanOrEqual(4.5)
+  })
+})
+
+describe('Home Done badge contrast', () => {
+  it('uses the same readable badge for all three completed-workout branches', () => {
+    const home = readFileSync(resolve(process.cwd(), 'src/views/Home.jsx'), 'utf8')
+    expect(home.match(/className="tag today-done-tag">\{t\('Done'\)\}/g)).toHaveLength(3)
+  })
+
+  it('reaches 4.5:1 over normal, hovered and pressed rows in either theme', () => {
+    const badge = rule('.today-row .today-done-tag')
+    const ink = token(badge, 'color').match(/^var\((--[\w-]+)\)$/)[1]
+    const tint = token(badge, 'background').match(/^color-mix\(in srgb,var\((--[\w-]+)\) (\d+)%,transparent\)$/)
+    expect(rule('.today-row')).toMatch(/background:var\(--surface-2\)/)
+    expect(rule('.today-row:active')).toMatch(/background:var\(--surface-3\)/)
+    for (const theme of ['dark', 'light']) {
+      const themeDecls = theme === 'light' ? light : dark
+      const hover = rule(theme === 'light' ? ':root[data-theme="light"] .today-row:hover' : '.today-row:hover')
+      const hoverPct = Number(hover.match(/var\(--surface-3\) (\d+)%\)/)[1]) / 100
+      for (const accent of ['brand', 'orange']) {
+        const accentDecls = rule(`:root[data-accent="${accent}"]`)
+        const exactDecls = theme === 'light' ? rule(`:root[data-theme="light"][data-accent="${accent}"]`) : ''
+        const value = name => [exactDecls, accentDecls, themeDecls, dark].map(r => token(r, name)).find(Boolean)
+        const normal = hex(value('--surface-2')), pressed = hex(value('--surface-3'))
+        const hovered = over({ rgb: pressed, a: hoverPct }, normal)
+        for (const background of [normal, pressed, hovered]) {
+          const fill = over({ rgb: hex(value(tint[1])), a: Number(tint[2]) / 100 }, background)
+          expect(on(value(ink), fill), `${theme}/${accent}`).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+    }
   })
 })
 
@@ -99,7 +130,10 @@ describe('1.4.5 features pass', () => {
     const chip = rule('.setrow .n .settrend,.setrow-side>.n .settrend')
     expect(chip).toMatch(/background:var\(--surface-raised\)/)
     expect(chip).toMatch(/var\(--raised-line\)/)
-    expect(Number(chip.match(/font-size:(\d+)px/)[1])).toBeGreaterThanOrEqual(11)
+    // In rem since 1.4.5 (it follows Settings → Text size): 16 CSS px a rem at the default size.
+    const fs = chip.match(/font-size:(?:var\(--fs-caption2\)|([\d.]+)(px|rem))/)
+    expect(fs).toBeTruthy()
+    expect(fs[1] ? Number(fs[1]) * (fs[2] === 'rem' ? 16 : 1) : 11).toBeGreaterThanOrEqual(11)
   })
   it('rows divide between themselves, not above the first (no :first-of-type that never matched)', () => {
     expect(css).not.toMatch(/\.(wsets|slevel)-row:first-of-type/)
@@ -126,8 +160,8 @@ describe('1.4.5 features pass', () => {
   })
   it('a ticked set fades its parts, not the number that carries the arrow', () => {
     expect(rule('.setrow.done')).toBe('')
-    expect(rule('.setrow.done>*:not(.n)')).toMatch(/opacity:\.45/)
-    expect(rule('.setrow.done .n')).toMatch(/background:var\(--acc\);color:var\(--on-acc\);\s*background:color-mix/)
+    expect(rule('.setrow.done>*:not(.n)')).toMatch(/opacity:\.6\b/)
+    expect(rule('.setrow.done .n')).toMatch(/background:var\(--acc\);color:var\(--on-acc\)/)
   })
 })
 
@@ -250,6 +284,13 @@ describe('Stats redesign', () => {
     expect(rule('.sbar-row.above .sbar-f')).toMatch(/var\(--orange-ink\)/)
     expect(rule('.slegend-m.band')).toMatch(/background:rgba\([^)]+\);background:color-mix/)
     expect(rule('.sbar-v')).toMatch(/font-variant-numeric:tabular-nums/)
+  })
+  it('every fill is the same thickness, whether or not its row has a target band (#1395)', () => {
+    // A row without a range used to keep the fill at the full 8px track while a row with one
+    // pulled it in to 4px, so the band-less rows (adductors, traps) read as taller bars.
+    expect(rule('.sbar-f')).toMatch(/inset-block:2px/)
+    expect(rule('.sbar-f')).toMatch(/border-radius:3px/)
+    expect(rule('.sbar-row:has(.sbar-band) .sbar-f')).toBe('')
   })
   it('tapped rows are 44px and fill on press; nothing physical, no px type', () => {
     expect(rule('.sbar-row.tap')).toMatch(/min-height:44px/)

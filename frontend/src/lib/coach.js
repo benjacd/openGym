@@ -12,23 +12,27 @@
 // The screens that call it arrive in PR 4. Nothing in this file needs one to be tested, which
 // is the point of it being separate from them.
 
-import { EXIDX, canonicalExId } from './exercises.js'
-import { modeOf, isBw, isPerSide, cleanupSg } from './history.js'
-import { uid, todayISO, DAYN } from './format.js'
+import { offlineBuild } from './build-caps.js'
+import { EXIDX, canonicalExId } from './exercises.ts'
+import { modeOf, isBw, isPerSide, cleanupSg } from './history.ts'
+import { uid, todayISO, DAYN, exerciseNameText } from './format.ts'
 import { mergePlan } from './plan-share.js'
-import { deleteRoutine } from './routines.js'
-import { POLICIES, POLICY_NAME, POLICY_DESC } from './progression.js'
+import { deleteRoutine } from './routines.ts'
+import { POLICIES, POLICY_NAME, POLICY_DESC } from './progression.ts'
 import { newProgramme, programmeById, saveProgramme, normalizeProgramme } from './programmes.js'
 import { ownRowsOf, cleanOwnRow, ownRowsLine } from './warmup-ramp.js'
-import { t, tn } from './i18n.js'
-import { snapshotKey } from './sync-merge.js'
+import { fmtSpeed, speedUnitOf } from './speed.js'
+import { t, tn, exerciseNameFor } from './i18n.js'
+import { snapshotKey } from './sync-merge.ts'
 import { scheduleModeOf, startNewPass } from './rotation.js'
-import { queueOf } from './queue.js'
+import { queueOf } from './queue.ts'
+import { dayPickList } from './day-pick.ts'
 
 // Bumping this re-prompts everyone: it means what we share, or who we share it with, changed.
 // 2: the training line names the session notes, which the payload carries and version 1 never
-// mentioned.
-export const CONSENT_VERSION = 2
+// mentioned. 3 (coach-146): strength trends and body measurements join, each switchable, and
+// health is offered, off until switched on.
+export const CONSENT_VERSION = 3
 
 // Bounds. The whole state has to stay inside the server's 5 MB body limit, and a Coach log
 // that grows forever is exactly the kind of thing that eats it invisibly. Worst case here is
@@ -63,8 +67,9 @@ const coachOf = s => (s.coach = s.coach || emptyCoach())
 // paired to a self-hosted server is an ordinary signed-in profile and takes the web rule; a
 // phone that brought its own API key runs the Coach itself (lib/coach-local.js). Nothing
 // chosen means nothing shown — the same "invisible unless configured" promise the web keeps.
+// openGym Offline (lib/build-caps.js) has no network, so no Coach in any form.
 export const coachAvailable = (config, user, { demo, mobile, coachMode } = {}) =>
-  mobile ? (coachMode === 'byok' || !!(config?.coach?.enabled && user))
+  offlineBuild() ? false : mobile ? (coachMode === 'byok' || !!(config?.coach?.enabled && user))
     : demo ? true : !!(config?.coach?.enabled && user)
 
 // What each data category means, in the user's words. Rendered from the same list the payload
@@ -78,6 +83,12 @@ export const CATEGORY_TEXT = {
   bodyweight: () => [t('Body weight'), t('Weigh-ins from the same window, and your goal weight if you set one.')],
   profile: () => [t('What you tell the Coach'), t('Your intake answers, including any limitations or injuries you describe.')],
   prefs: () => [t('A few preferences'), t('Your unit, your language and which effort scale you log.')]
+}
+// The categories each person switches on or off (api/coach/core/categories.js OPTIONAL_CATEGORIES).
+export const OPTIONAL_TEXT = {
+  records: () => [t('Strength trends'), t('Estimated one-rep maxes of your main lifts over the last twelve weeks.')],
+  measurements: () => [t('Body measurements'), t('Your latest measurements and the ones from about eight weeks before.')],
+  health: () => [t('Health and how you feel'), t('Daily check-ins, sleep, resting heart rate, HRV and steps from your phone, and blood pressure. Off until you switch it on.')]
 }
 export const hasConsent = S => !!S?.coach?.consent?.agreedAt && S.coach.consent.version === CONSENT_VERSION
 
@@ -239,12 +250,16 @@ const clone = o => JSON.parse(JSON.stringify(o))
  * of it in the snapshot ring would crowd real snapshots out of the 256 KB namespace budget that
  * `trim()` enforces. The first value recorded for a date wins — that is the pre-apply one.
  */
-function recordDayPlanDrops(s, dropped) {
+function recordDayPlanDrops(s, dropped, lists = {}) {
   if (!Object.keys(dropped).length) return
   const snaps = coachOf(s).snapshots || []
   const snap = snaps[snaps.length - 1]
   if (!snap) return
-  snap.dayPlanRestore = { ...dropped, ...(snap.dayPlanRestore || {}) }
+  const had = snap.dayPlanRestore || {}
+  snap.dayPlanRestore = { ...dropped, ...had }
+  // A date's combined pick (lib/day-pick.ts), kept with the first value recorded for that date.
+  const fresh = Object.entries(lists).filter(([iso]) => !(iso in had))
+  if (fresh.length) snap.dayPlanIdsRestore = { ...(snap.dayPlanIdsRestore || {}), ...Object.fromEntries(fresh) }
 }
 
 /**
@@ -255,11 +270,19 @@ function recordDayPlanDrops(s, dropped) {
  * over the new week on that day. Past dates stay — those are history, not intent.
  */
 function sweepDayPlan(s, fromIso) {
-  const dropped = {}
+  const dropped = {}, lists = {}
   Object.keys(s.dayPlan || {}).forEach(iso => {
-    if (iso >= fromIso) { dropped[iso] = s.dayPlan[iso]; delete s.dayPlan[iso] }
+    if (iso < fromIso) return
+    const list = dayPickList(s, iso)
+    if (list) lists[iso] = list
+    dropped[iso] = s.dayPlan[iso]; delete s.dayPlan[iso]
   })
-  recordDayPlanDrops(s, dropped)
+  // A date's combined pick (lib/day-pick.ts) goes with it, and comes back with it on revert.
+  if (s.dayPlanIds) {
+    Object.keys(s.dayPlanIds).forEach(iso => { if (iso >= fromIso) delete s.dayPlanIds[iso] })
+    if (!Object.keys(s.dayPlanIds).length) delete s.dayPlanIds
+  }
+  recordDayPlanDrops(s, dropped, lists)
 }
 
 /** Snapshot `{routines, week}` before touching either. The unit of revert (FR-30/31). */
@@ -287,6 +310,7 @@ export function revertLast(s) {
   s.week = clone(snap.week)
   // Snapshots taken before this field existed have nothing to put back.
   if (snap.dayPlanRestore) Object.assign(s.dayPlan, snap.dayPlanRestore)
+  if (snap.dayPlanIdsRestore) s.dayPlanIds = { ...(s.dayPlanIds || {}), ...snap.dayPlanIdsRestore }
   // A created plan that took over the rotation (useInRotation) gives the old loop and its pass back.
   if (snap.rotationRestore) {
     s.rotation = clone(snap.rotationRestore.rotation)
@@ -333,7 +357,10 @@ export function lightBundle(b) {
         id: e.id, sets: e.sets, mode: e.mode || 'reps',
         ...(e.reps != null ? { reps: e.reps } : {}), ...(e.sec != null ? { sec: e.sec } : {}),
         ...(e.min != null ? { min: e.min } : {}), ...(e.weight ? { weight: e.weight } : {}),
-        ...(e.why ? { why: String(e.why).slice(0, 200) } : {})
+        ...(e.why ? { why: String(e.why).slice(0, 200) } : {}),
+        // The cue and the backups the routine kept (#1003), so an old proposal still shows them.
+        ...(e.note ? { note: String(e.note).slice(0, 300) } : {}),
+        ...(Array.isArray(e.subs) && e.subs.length ? { subs: e.subs.filter(x => typeof x === 'string').slice(0, 3) } : {})
       }))
     }))
   }
@@ -570,6 +597,9 @@ const CHANGE_APPLY = {
         // The same targets and defaults as 'add-exercise': a cardio entry used to get reps (#640).
         ...(e.mode === 'cardio' ? { min: e.min || 20, speed: e.speed || 8 }
           : e.mode === 'time' ? { sec: e.sec || 45 } : { reps: e.reps || 10 }),
+        ...(POLICIES.includes(e.prog) ? { prog: e.prog } : {}),
+        ...(Number.isFinite(e.inc) && e.inc > 0 ? { inc: e.inc } : {}),
+        ...(Number.isInteger(e.repsMin) ? { repsMin: e.repsMin } : {}),
         ...(Number.isInteger(e.repsMax) ? { repsMax: e.repsMax } : {}),
         ...(Number.isInteger(e.setsMax) ? { setsMax: e.setsMax } : {}),
         ...(e.bodyweight != null ? { bodyweight: !!e.bodyweight } : {}),
@@ -685,13 +715,27 @@ export function recordDebrief(s, proposal) {
   })
 }
 
+/** What the server is told about a proposal decided here, from its log entry (and told again while it still lists it). */
+export function decisionBody(entry) {
+  const id = entry.proposalId
+  if (entry.dismissed) return { id, dismissed: true }
+  if (entry.kind === 'create') return { id, accepted: ['plan'] }
+  if (entry.kind === 'debrief') return { id, accepted: ['debrief'] }
+  const ds = entry.decisions || []
+  return { id, accepted: ds.filter(d => d.status === 'accepted').map(d => d.id), rejected: ds.filter(d => d.status !== 'accepted').map(d => d.id) }
+}
+
 /* ============================ display helpers ============================ */
 
-export const exName = id => EXIDX[id]?.n || t('Unknown exercise')
+// In the app's language, like every other screen: the English catalogue field showed through on
+// the plan, the swaps and the review in every language.
+export const exName = id => (EXIDX[id] ? exerciseNameFor(EXIDX[id]) : t('Unknown exercise'))
 // Catalogue names are lower-case; a title reads better with each word capitalised, and doing it
 // here rather than with CSS keeps a German sentence around the name from being Title Cased too.
+// exerciseNameText cases a name the way the exercise list shows it: a pack with its own casing
+// (CASED_NAME_LANGS) keeps it, a lower-case one is title-cased, the English in brackets too.
 const cap = s => String(s || '').replace(/(^|\s)(\p{L})/gu, (m, sp, ch) => sp + ch.toUpperCase())
-export const exTitle = id => cap(exName(id))
+export const exTitle = id => (EXIDX[id] ? exerciseNameText(EXIDX[id]) : cap(exName(id)))
 
 /** Human label for a change, used on the review screen and in the log. */
 export function changeTitle(c, S) {
@@ -733,6 +777,7 @@ export function changeValues(c, S) {
       return ids.length ? ids.map(routineName).join(' + ') : t('Rest')
     }
     if (v == null) return '–'
+    if (c.type === 'cardio') return [v.min != null && `${v.min} min`, v.speed != null && fmtSpeed(v.speed, speedUnitOf(S))].filter(Boolean).join(' @ ') || '–'
     if (typeof v === 'object') return v.id ? exTitle(v.id) : v.name || JSON.stringify(v)
     if (Array.isArray(v)) return v.length + ''
     return String(v)
@@ -742,7 +787,8 @@ export function changeValues(c, S) {
     const weeks = c.after?.weeks || []
     return { before: c.before ? tn('{0} week', '{0} weeks', c.before.weeks || 0) : '–', after: tn('{0} week', '{0} weeks', weeks.length) + (weeks.some(w => w.deload) ? ' · ' + t('deload included') : '') }
   }
-  if (['add-exercise', 'add-routine', 'reorder'].includes(c.type)) return null
+  // The title already names both exercises; the raw { link, with } value means nothing to a lifter.
+  if (['add-exercise', 'add-routine', 'reorder', 'superset'].includes(c.type)) return null
   if (['remove-exercise', 'remove-routine'].includes(c.type)) return null
   return { before: fmt(c.before), after: fmt(c.after) }
 }

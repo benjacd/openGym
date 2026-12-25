@@ -23,7 +23,7 @@ vi.mock('@capacitor/core', () => {
 })
 
 import FIXTURE from './fixtures/anim-safety-state.json' with { type: 'json' }
-import { EXIDX, exOr, isCustomEx, registerCustom, gifSrc, imgSrc, figureOf, canonicalExId } from './exercises.js'
+import { EXIDX, exOr, isCustomEx, registerCustom, gifSrc, imgSrc, figureOf, canonicalExId } from './exercises.ts'
 import { PACK_QUALITIES, packId, clipSources, packDrawingId } from './anim-quality.js'
 import * as packs from './anim-packs.js'
 
@@ -114,7 +114,7 @@ describe('switching quality and figure never touches the profile', () => {
     packs.writePrefs({ wifiOnly: false })
     expect(JSON.stringify(S)).toBe(before)
     expect(Object.keys(localStorage).filter(k => !keysBefore.includes(k))).toEqual([packs.PREFS_KEY])
-    expect(JSON.parse(localStorage.getItem(packs.PREFS_KEY))).toEqual({ choice: 1080, wifiOnly: false })
+    expect(JSON.parse(localStorage.getItem(packs.PREFS_KEY))).toEqual({ choice: 1080, wifiOnly: false, offer: null })
   })
   it('nothing about the quality is kept in the profile that syncs', () => {
     expect(JSON.stringify(FIXTURE)).not.toMatch(/gym_anim|quality|anim-\d+/)

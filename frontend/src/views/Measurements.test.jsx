@@ -13,8 +13,9 @@ vi.mock('../lib/api.js', async importOriginal => ({ ...(await importOriginal()),
 
 import { DEF, useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { todayISO } from '../lib/format.js'
-import Measurements, { measurementLogSheet } from './Measurements.jsx'
+import { todayISO } from '../lib/format.ts'
+import Measurements, { manageMeasurementsSheet, measurementLogSheet } from './Measurements.jsx'
+import { DEFAULT_MEASUREMENT_KEYS, MEASUREMENT_FIELDS, pairKeys } from '../lib/measurements.js'
 
 const clone = v => JSON.parse(JSON.stringify(v))
 const mounted = []
@@ -112,11 +113,57 @@ describe('logging body measurements', () => {
       { d: '2026-09-15', t: 2, waist: 90, chest: null, bodyFat: null, other: [] },
     ] })
     const screen = render(<Measurements />)
-    const del = screen.querySelectorAll('button[aria-label="Delete"]')
+    // Each day's button says its date (P4), so the two are told apart.
+    const del = screen.querySelectorAll('button[aria-label$=": Delete"]')
     expect(del).toHaveLength(2)
+    expect(new Set([...del].map(b => b.getAttribute('aria-label'))).size).toBe(2)
     act(() => del[0].click())           // newest first: 2026-09-15
     expect(entries()).toHaveLength(2)   // nothing gone before the answer
     click(topSheet(), 'Delete')
     expect(entries().map(e => e.d)).toEqual(['2026-09-01'])
+  })
+})
+
+// A profile that never opened "Choose measurements" has no list of its own (measurementEnabled is
+// null): the screen and the logging form show the default fields. The switches have to say the
+// same, and turning one off has to take only that one away, not every other default with it.
+describe('choosing measurements on a profile that never chose any', () => {
+  const label = key => MEASUREMENT_FIELDS.find(f => f.key === key).label
+  const switches = host => Object.fromEntries([...host.querySelectorAll('.measure-options .lrow')]
+    .map(r => [r.querySelector('.lrow-t').textContent.trim(), r.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true']))
+  const on = host => Object.entries(switches(host)).filter(([, v]) => v).map(([k]) => k)
+  const formFields = () => {
+    act(() => measurementLogSheet())
+    const form = topSheet()
+    return [...form.querySelectorAll('.measure-field > span:first-child')].map(s => s.textContent.trim())
+  }
+
+  it('the switches that are on are the fields the logging form shows', () => {
+    seed({ measurementEnabled: null })
+    const shown = formFields()
+    expect(shown).toEqual(DEFAULT_MEASUREMENT_KEYS.map(label))
+    act(() => manageMeasurementsSheet())
+    expect(on(topSheet())).toEqual(shown)
+  })
+
+  it('turning one switch off takes only that field away', () => {
+    seed({ measurementEnabled: null })
+    act(() => manageMeasurementsSheet())
+    const sheet = topSheet()
+    const neck = [...sheet.querySelectorAll('.measure-options .lrow')].find(r => r.querySelector('.lrow-t').textContent.trim() === 'Neck')
+    act(() => neck.querySelector('[role="switch"]').click())
+    const rest = DEFAULT_MEASUREMENT_KEYS.filter(k => k !== 'neck')
+    expect(useStore.getState().S.measurementEnabled).toEqual(rest)
+    expect(on(sheet)).toEqual(rest.map(label))
+    expect(formFields()).toEqual(rest.map(label))
+  })
+
+  it('turning blood pressure on keeps the default fields', () => {
+    seed({ measurementEnabled: null })
+    act(() => manageMeasurementsSheet())
+    const sheet = topSheet()
+    const bp = [...sheet.querySelectorAll('.measure-options .lrow')].find(r => r.querySelector('.lrow-t').textContent.trim() === 'Blood pressure and pulse')
+    act(() => bp.querySelector('[role="switch"]').click())
+    expect(useStore.getState().S.measurementEnabled).toEqual([...DEFAULT_MEASUREMENT_KEYS, ...pairKeys('bp')])
   })
 })

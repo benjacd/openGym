@@ -8,7 +8,7 @@ import { useStore } from '../store/useStore.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-vi.mock('../lib/sound.js', () => ({ beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn() }))
+vi.mock('../lib/sound.js', () => ({ prepareAudio: vi.fn(), beep: vi.fn(), chime: vi.fn(), vibrate: vi.fn(), alertBuzz: vi.fn() }))
 
 let host, root, originalS
 
@@ -51,7 +51,9 @@ describe('the docked rest bar', () => {
     expect(bar.querySelector('button.tclock .t').textContent).toBe('1:30')
     expect(bar.querySelector('.tclock .lbl').textContent).toBe('Rest')
     expect([...bar.querySelectorAll('.acts > button')].map(b => b.getAttribute('aria-label') || (b.querySelector('.on') || b).textContent.trim()))
-      .toEqual(['15s', '15s', 'Pause', 'Skip'])
+      .toEqual(['Less time, 15 seconds', 'More time, 15 seconds', 'Pause', 'Skip'])
+    // What is drawn stays the short "15s" on both: only the spoken name tells them apart.
+    expect([...bar.querySelectorAll('.acts > button.adj')].map(b => b.textContent.trim())).toEqual(['15s', '15s'])
     expect(bar.querySelector('.tclock').getAttribute('aria-label')).toBe('1:30. Change the time left')
   })
 
@@ -63,11 +65,11 @@ describe('the docked rest bar', () => {
     mount()
     const slots = () => [...host.querySelectorAll('#timer .acts > button')].map(b => b.className.match(/adj|pause-slot|pause|skip/)[0])
     expect(slots()).toEqual(['adj', 'adj', 'pause', 'skip'])
-    expect(host.querySelector('#timer .t').dataset.alt).toBe('Ready')
+    expect(host.querySelector('#timer .t').dataset.alt).toBe('+0:00')
     const skipCell = () => [...host.querySelectorAll('#timer .skip > span:not(.skip-probe) > span')].map(s => s.textContent).sort()
     expect(skipCell()).toEqual(['Dismiss', 'Skip'])
     act(() => vi.advanceTimersByTime(1000))
-    expect(host.querySelector('#timer .t').textContent).toBe('Ready')
+    expect(host.querySelector('#timer .t').textContent).toBe('+0:00')
     expect(slots()).toEqual(['adj', 'adj', 'pause-slot', 'skip'])
     expect(host.querySelector('#timer .t').dataset.alt).toBe('0:00')
     expect(skipCell()).toEqual(['Dismiss', 'Skip'])

@@ -10,13 +10,15 @@
 //  - the 1RM trend is e1rmSeries, the Exercise progress card's "Est. 1RM";
 //  - new bests are the ones each workout recorded when it was finished (w.prs).
 // Nothing here writes to the state.
-import { sessionVolume, workoutDuration, workoutDay, workoutAt, doneUnits, streakWeeks } from './history.js'
-import { isWarmupRow } from './workout-model.js'
-import { loadOfWorkouts, rankOf, MUSCLE_NAME } from './muscles.js'
-import { e1rmSeries, bestSetOf, formulaOf } from './onerm.js'
-import { isAssisted } from './exercises.js'
+import { sessionVolume, workoutDuration, workoutDay, workoutAt, doneUnits, streakWeeks } from './history.ts'
+import { isWarmupRow } from './workout-model.ts'
+import { loadOfWorkouts, rankOf, MUSCLE_NAME } from './muscles.ts'
+import { e1rmSeries, bestSetOf, formulaOf } from './onerm.ts'
+import { isAssisted } from './exercises.ts'
 import { weighInAt } from './bodyweight.js'
-import { isoOf, todayISO, weekKey, weekStartOf } from './format.js'
+import { isoOf, todayISO, weekKey, weekStartOf } from './format.ts'
+import { activityTotals } from './activities.js'
+import { nutritionSummary } from './sister-nutrition.js'
 
 const DAY = 86400000
 
@@ -208,8 +210,12 @@ function longestDayRun(workouts) {
  * The whole report for `range` (reportRange's '7d' | '4w' | '3m' | 'custom' with from/to).
  * `prev` holds the same totals for the stretch of equal length just before, for the "vs before"
  * line under each number.
+ *
+ * `nutrition` (gm-hooks): openNutrition's days for the range when this device is linked
+ * (lib/sister-nutrition.js daysIn), summed up as `R.nutrition`; null leaves it out. Activities
+ * (lib/activities.js: runs, matches) are always counted, as `R.activities`.
  */
-export function reportData(S, { range = '4w', from, to, today = todayISO() } = {}) {
+export function reportData(S, { range = '4w', from, to, today = todayISO(), nutrition = null } = {}) {
   const r = reportRange(range, { from, to, today })
   const ws = weekStartOf(S)
   const workouts = inRange(S, r)
@@ -237,5 +243,7 @@ export function reportData(S, { range = '4w', from, to, today = todayISO() } = {
       restDays: r.days - totals.days,
     },
     weekStart: ws,
+    activities: activityTotals(S, r.from, r.to),
+    nutrition: nutrition ? nutritionSummary(nutrition.filter(d => d.date >= r.from && d.date <= r.to), r) : null,
   }
 }

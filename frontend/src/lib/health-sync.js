@@ -18,16 +18,22 @@
 // no background or history permission is asked for. What it decides is in lib/health-read.js.
 //
 // The web build never gets here (MOBILE is a build-time flag).
-import { mergeHeartRate, mergeWeighIns, lacksHeartRate } from './health-read.js'
+import { mergeHeartRate, mergeWeighIns, lacksHeartRate, mergeBodyComp } from './health-read.js'
+import { mergeVitals } from './vitals.js'
+import { mergeHealthActivities } from './activities.js'
+import { isoOf } from './format.ts'
 import { MOBILE, nativePlatform, readJsonFile, writeJsonFile } from './mobile.js'
 import { healthRecords, planSync, writtenIds, goneIds } from './health-connect.js'
 import { isOn } from './modules.js'
-import { exerciseNameFor } from './i18n-core.js'
-import { EXIDX } from './exercises.js'
+import { exerciseNameFor } from './i18n-core.ts'
+import { EXIDX } from './exercises.ts'
 import { speedUnitOf } from './speed.js'
+import { BODY_READS, VITAL_READS, ALL_CAPS, capsOf, canRead, readsFor, vitalsReadable } from './health-caps.ts'
 
 export const HEALTH_FILE = 'opengym-health.json'
-const OFF = { on: false, written: {}, at: 0, error: null, readHr: false, readWeight: false, wHistory: false, wCursor: 0, seen: {}, hrTried: {}, readError: null }
+// How many ids of records the store refused are remembered (syncOnce, `refused`).
+export const REFUSED_MAX = 50
+const OFF = { on: false, kcalAsked: false, written: {}, at: 0, error: null, readHr: false, readWeight: false, wHistory: false, wCursor: 0, seen: {}, hrTried: {}, readError: null, readBody: false, body: {}, bCursor: 0, readVitals: false, vitals: {}, readSport: false, sCursor: 0 }
 
 // Wrapped in an object, as in rest-alert.js: a Capacitor plugin proxy answers `then`, so a
 // promise resolved with the bare proxy never settles.
@@ -47,12 +53,16 @@ async function mirrorOn(on) {
 
 // The file's content, read once and then kept here: a save while it is off (the usual case) must
 // not cost a file read, and every change to it goes through saveHealth anyway.
+// Only what was read is kept: no file (never switched on), or one that could not be read this
+// time, answers "off" without sticking, so the next look reads the file again. A read that failed
+// once at launch after an app update used to leave it off for good (#1694).
 let cached = null
 export async function loadHealth() {
   if (cached) return cached
   const f = await readJsonFile(HEALTH_FILE)
   const map = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {})
-  cached = f && typeof f === 'object' ? { ...OFF, ...f, written: map(f.written), seen: map(f.seen), hrTried: map(f.hrTried) } : { ...OFF }
+  if (!f || typeof f !== 'object') return { ...OFF }
+  cached = { ...OFF, ...f, written: map(f.written), seen: map(f.seen), hrTried: map(f.hrTried), body: map(f.body), vitals: map(f.vitals) }
   return cached
 }
 const saveHealth = h => { cached = h; return writeJsonFile(HEALTH_FILE, h) }
@@ -65,6 +75,28 @@ export async function healthStatus() {
     if (!p) return { status: 'unsupported', granted: false, platform: null }
     return { ...(await p.HC.status()), platform: p.platform }
   } catch { return { status: 'unsupported', granted: false, platform: null } }
+}
+
+// What this build may read (lib/health-caps.ts): the package's declared permissions, which do not
+// change while it runs, so asked once. A failed answer is not kept and counts as "everything".
+let capsP = null
+/** { reads: [names] | null } from the native status (`available`); null reads = all of them. */
+export function healthCaps() {
+  if (!MOBILE) return Promise.resolve(ALL_CAPS)
+  if (capsP) return capsP
+  const ask = (async () => {
+    const p = await plugin()
+    if (!p) return ALL_CAPS
+    return capsOf(await p.HC.status())
+  })()
+  capsP = ask.catch(() => { capsP = null; return ALL_CAPS })
+  return capsP
+}
+
+/** iPhone: asks Apple Health for the birth date the watch's Zones page needs (or opens Health once answered). */
+export async function allowBirthDate() {
+  const p = await plugin()
+  if (p?.platform === 'ios') await p.HC.allowBirthDate()
 }
 
 /** Health Connect's own screen for what apps wrote, or its store page where it is missing. */
@@ -114,10 +146,26 @@ export function syncHealth(S) {
   return running
 }
 
+// Whether the hub lets openGym write active energy (#724). Someone who turned Health on before
+// v1.4.5 never saw that permission: asked once, while the app is on screen, then never again.
+async function kcalAllowed(p, h) {
+  const st = await p.HC.status().catch(() => null)
+  if (st?.calories === true) return { kcal: true, h }
+  const onScreen = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  if (st?.calories !== false || !st.granted || h.kcalAsked || !onScreen) return { kcal: false, h }
+  const res = await p.HC.requestPermissions({ read: [], write: ['calories'] }).catch(() => null)
+  const out = { ...h, kcalAsked: true }
+  await saveHealth(out)
+  return { kcal: res?.calories === true, h: out }
+}
+
 async function syncOnce(S, h) {
   const p = await plugin()
   if (!p) return h
-  const plan = planSync(healthRecords(S, { nameOf, speedUnit: speedUnitOf(S) }), h.written, goneIds(S))
+  const allowed = await kcalAllowed(p, h)
+  h = allowed.h
+  // Segments (the sets, #816) only for Health Connect. Adding them rewrites each workout once.
+  const plan = planSync(healthRecords(S, { nameOf, speedUnit: speedUnitOf(S), kcal: allowed.kcal, segments: p.platform === 'android' }), h.written, goneIds(S))
   const nothing = !plan.sessions.length && !plan.weights.length && !plan.remove.sessions.length && !plan.remove.weights.length
   if (nothing) {
     if (!h.error) return h
@@ -131,13 +179,29 @@ async function syncOnce(S, h) {
   }
   let out = { ...h }
   try {
+    let written = plan.written
     if (plan.sessions.length || plan.weights.length) {
-      await p.HC.write({ sessions: plan.sessions, weights: plan.weights })
+      const res = await p.HC.write({ sessions: plan.sessions, weights: plan.weights })
+      // Each record is written on its own (v1.4.5): one the store refused (`failed`) or the native
+      // side found invalid (`skipped`) never fails the rest, and is kept as written like them, so
+      // it is not tried again at every sync and every launch; it is once it changes in the log
+      // (a new fingerprint). Remembered, the last few, for a bug report.
+      const refused = [...(Array.isArray(res?.skipped) ? res.skipped : []), ...(Array.isArray(res?.failed) ? res.failed : [])]
+        .filter(id => typeof id === 'string' && id)
+      if (refused.length) out.refused = [...new Set([...(Array.isArray(h.refused) ? h.refused : []), ...refused])].slice(-REFUSED_MAX)
+      // iPhone allows workouts without bodyMass: leave unwritten weights out of written so turning
+      // Body Weight on later still syncs them.
+      if (res?.weightsDenied) {
+        written = { ...written }
+        for (const w of plan.weights) {
+          if (h.written[w.id]) written[w.id] = h.written[w.id]
+          else delete written[w.id]
+        }
+      }
       // Written but not yet removed: kept as written, so a failed remove is tried again.
       const kept = Object.fromEntries(Object.entries(h.written).filter(([id]) => !plan.written[id]))
-      out.written = { ...kept, ...plan.written }
+      out.written = { ...kept, ...written }
     }
-    let written = plan.written
     if (plan.remove.sessions.length || plan.remove.weights.length) {
       // Apple Health answers what it could not take out (`left`: one the watch saved that the
       // phone may not delete): kept as written, so the next sync tries again.
@@ -167,7 +231,8 @@ export async function enableHealth(S) {
   const granted = st.granted || (await p.HC.requestPermissions().catch(() => ({ granted: false }))).granted
   if (!granted) return { ok: false, reason: 'denied' }
   const h = await loadHealth()
-  await saveHealth({ ...h, on: true, error: null })
+  // The default ask includes active energy (optional: refusing it keeps the rest on).
+  await saveHealth({ ...h, on: true, error: null, kcalAsked: true })
   await mirrorOn(true)
   const after = await syncHealth(S)
   return { ok: !after?.error, reason: after?.error || null, health: after }
@@ -206,14 +271,17 @@ export function initHealthSync(getState, apply = null) {
   import('@capacitor/app').then(({ App }) => {
     App.addListener('appStateChange', ({ isActive }) => {
       if (!isActive) return
-      syncHealth(getState()).catch(() => {})
-      readHealth(getState, { force: true }).catch(() => {})
+      // not read yet (or not readable at launch): read it now, then sync
+      ;(cached ? Promise.resolve() : loadHealth()).then(() => {
+        syncHealth(getState()).catch(() => {})
+        readHealth(getState, { force: true }).catch(() => {})
+      }).catch(() => {})
     })
   }).catch(() => {})
   // Once at launch, for a workout finished just before the app was closed. Reading the file here
   // also settles whether it is on, which the saves wait for (syncHealth).
   setTimeout(() => loadHealth().then(h => {
-    mirrorOn(h.on)
+    if (cached) mirrorOn(h.on)
     readHealth(getState, { force: true }).catch(() => {})
     return syncHealth(getState())
   }).catch(() => {}), 3000)
@@ -245,26 +313,42 @@ const srcOf = platform => (platform === 'ios' ? 'ah' : 'hc')
 let applyRef = null
 let readRunning = null
 let lastWeightRead = 0
+let lastBodyRead = 0
+let lastVitalsRead = 0
+let lastSportRead = 0
+
+// The hub's names for what the body-composition switch reads (Apple Health has the first two) and
+// for the vitals switch (lib/vitals.js), now in lib/health-caps.ts with what this build may read.
+export { BODY_READS, VITAL_READS }
+// Sport (v1.4.5, gm-hooks, lib/activities.js): other apps' workouts (a run from Strava or the watch,
+// a padel match) as activities. One permission: the store's exercise sessions / workouts.
+export const SPORT_READS = ['exercise']
+const readKey = kind => (kind === 'hr' ? 'readHr' : kind === 'body' ? 'readBody' : kind === 'vitals' ? 'readVitals' : kind === 'sport' ? 'readSport' : 'readWeight')
+const anyRead = h => !!(h && (h.readHr || h.readWeight || h.readBody || h.readVitals || h.readSport))
 
 /**
- * Turns one of the two reads on (`kind`: 'hr' | 'weight'): asks for that read permission only,
- * then reads once. Resolves with { ok, reason }; reason 'denied' when it was not granted.
+ * Turns one of the reads on (`kind`: 'hr' | 'weight' | 'body' | 'vitals' | 'sport'): asks for that read permission
+ * only, then reads once. Resolves with { ok, reason }; reason 'denied' when it was not granted.
  */
 export async function enableRead(kind, getState, { apply = null } = {}) {
   const p = await plugin()
   if (!p) return { ok: false, reason: 'unsupported' }
   const st = await p.HC.status().catch(() => ({ status: 'unsupported' }))
   if (st.status !== 'available') return { ok: false, reason: st.status }
-  const perm = kind === 'hr' ? 'heartRate' : 'weight'
+  const perm = kind === 'hr' ? 'heartRate' : kind === 'body' ? 'body' : kind === 'vitals' ? 'vitals' : kind === 'sport' ? 'exercise' : 'weight'
+  // Only what this build declares (the Play build leaves some out, lib/health-caps.ts).
+  const caps = capsOf(st)
   // The history permission only where Health Connect has it (status says so); Apple Health has none.
-  const history = kind === 'weight' && p.platform !== 'ios' && st.history === true
-  const res = await p.HC.requestPermissions({ read: history ? [perm, 'history'] : [perm], write: [] }).catch(() => null)
+  const history = kind === 'weight' && p.platform !== 'ios' && st.history === true && canRead(caps, 'history')
+  const read = readsFor(kind === 'body' ? BODY_READS : kind === 'vitals' ? VITAL_READS : kind === 'sport' ? SPORT_READS : history ? [perm, 'history'] : [perm], caps)
+  if (!read.length) return { ok: false, reason: 'unsupported' }
+  const res = await p.HC.requestPermissions({ read, write: [] }).catch(() => null)
   // Apple Health never says whether reading was allowed (that it was refused is itself private):
-  // `read` is then missing, and a refusal just reads nothing.
+  // `read` is then missing, and a refusal just reads nothing. Body composition: any one of them.
   const ok = res && (res.read ? res.read[perm] !== false : true)
   if (!ok) return { ok: false, reason: 'denied' }
   const h = await loadHealth()
-  const out = { ...h, [kind === 'hr' ? 'readHr' : 'readWeight']: true, readError: null }
+  const out = { ...h, [readKey(kind)]: true, readError: null }
   if (kind === 'weight') out.wHistory = history && res.read?.history === true
   await saveHealth(out)
   told(out)
@@ -276,8 +360,8 @@ export async function enableRead(kind, getState, { apply = null } = {}) {
 export async function disableRead(kind) {
   if (readRunning) await readRunning.catch(() => {})
   const h = await loadHealth()
-  const out = kind === 'hr' ? { ...h, readHr: false, hrTried: {} } : { ...h, readWeight: false }
-  if (!out.readHr && !out.readWeight) out.readError = null
+  const out = kind === 'hr' ? { ...h, readHr: false, hrTried: {} } : { ...h, [readKey(kind)]: false }
+  if (!anyRead(out)) out.readError = null
   await saveHealth(out)
   told(out)
   return out
@@ -290,7 +374,7 @@ export async function disableRead(kind) {
  * `force`). The log changes only when something new came in.
  */
 export function readHealth(getState, { force = false, now = Date.now(), apply = null } = {}) {
-  if (!MOBILE || !cached || !(cached.readHr || cached.readWeight)) return Promise.resolve(cached)
+  if (!MOBILE || !cached || !anyRead(cached)) return Promise.resolve(cached)
   if (!isOn(getState?.(), 'health')) return Promise.resolve(cached)   // paused with the Health module
   if (readRunning) return readRunning
   readRunning = readOnce(getState, force, now, apply || applyRef).finally(() => { readRunning = null })
@@ -302,7 +386,8 @@ async function readOnce(getState, force, now, applyFn) {
   if (!p) return cached
   const src = srcOf(p.platform)
   const every = force ? RESUME_EVERY_MS : READ_EVERY_MS
-  let h = { ...(await loadHealth()) }
+  const was = await loadHealth()
+  let h = { ...was }
   let error = null
   // `decide` runs on a copy first: an update that changes nothing would still stamp and push.
   const apply = (decide, fn = decide) => {
@@ -358,8 +443,54 @@ async function readOnce(getState, force, now, applyFn) {
     } catch (e) { fail(e) }
   }
 
+  // Body composition: as the hub has it, into this phone's file only (lib/health-read.js). From the
+  // newest reading seen, with the same margin as weigh-ins; the first read as far back as they go.
+  if (h.readBody && (force ? now - lastBodyRead >= RESUME_EVERY_MS : now - lastBodyRead >= READ_EVERY_MS)) {
+    try {
+      const since = h.bCursor > 0 ? Math.max(h.bCursor - WEIGHT_MARGIN_MS, now - WEIGHT_HISTORY_MS) : now - (h.wHistory ? WEIGHT_HISTORY_MS : WEIGHT_FIRST_MS)
+      const res = await p.HC.readBody({ since })
+      lastBodyRead = now
+      const records = Array.isArray(res?.records) ? res.records : []
+      const body = mergeBodyComp(h.body, records)
+      if (body) h.body = body
+      const newest = records.reduce((m, r) => Math.max(m, Number(r?.t) || 0), 0)
+      if (newest > h.bCursor) h.bCursor = newest
+    } catch (e) { if (!error) fail(e) }
+  }
+
+  // Vitals: the last two days again (today's steps are still growing, last night's sleep may have
+  // synced late from a watch), the month before the first time. Into this phone's file only.
+  if (h.readVitals && vitalsReadable(await healthCaps()) && (force ? now - lastVitalsRead >= RESUME_EVERY_MS : now - lastVitalsRead >= READ_EVERY_MS)) {
+    try {
+      const known = Object.keys(h.vitals?.days || {}).length > 0
+      const from = isoOf(new Date(now - (known ? 2 : 30) * 24 * 3600e3))
+      const res = await p.HC.readVitals({ from })
+      lastVitalsRead = now
+      h.vitals = mergeVitals(h.vitals, res || {}, { from, today: isoOf(new Date(now)) })
+    } catch (e) { if (!error) fail(e) }
+  }
+
+  // Sport: other apps' workouts since the newest seen (minus a margin for a watch that syncs late),
+  // the last 30 days the first time. Into the log as activities (lib/activities.js), so they sync,
+  // count for the streak when asked and show in the calendar; openGym's own are skipped there.
+  if (h.readSport && (force ? now - lastSportRead >= RESUME_EVERY_MS : now - lastSportRead >= READ_EVERY_MS)) {
+    try {
+      const since = h.sCursor > 0 ? Math.max(h.sCursor - WEIGHT_MARGIN_MS, now - WEIGHT_FIRST_MS) : now - WEIGHT_FIRST_MS
+      const res = await p.HC.readWorkouts({ since })
+      lastSportRead = now
+      const records = Array.isArray(res?.records) ? res.records : []
+      if (records.length) apply(probe => mergeHealthActivities(probe, records, { src, now }).length > 0,
+        s => { mergeHealthActivities(s, records, { src, now }) })
+      const newest = records.reduce((m, r) => Math.max(m, Number(r?.start) || 0), 0)
+      if (newest > h.sCursor) h.sCursor = newest
+    } catch (e) { if (!error) fail(e) }
+  }
+
   h.readError = error
-  await saveHealth(h)
-  told(h)
+  // A pass runs on every save, a set tick included: one that found nothing new writes no file.
+  if (Object.keys(h).some(k => h[k] !== was[k] && JSON.stringify(h[k]) !== JSON.stringify(was[k]))) {
+    await saveHealth(h)
+    told(h)
+  }
   return h
 }

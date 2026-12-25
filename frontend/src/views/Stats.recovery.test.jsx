@@ -3,9 +3,9 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Window } from 'happy-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EXIDX } from '../lib/exercises.js'
-import { MUSCLES, levelsOf } from '../lib/muscles.js'
-import { FATIGUE_STATES, STRENGTH_FLOOR, fatigueHalfLifeOf, FATIGUE_SETS_PER_UNIT, resolveSetRir } from '../lib/recovery.js'
+import { EXIDX } from '../lib/exercises.ts'
+import { MUSCLES, levelsOf } from '../lib/muscles.ts'
+import { FATIGUE_STATES, STRENGTH_FLOOR, fatigueHalfLifeOf, FATIGUE_SETS_PER_UNIT, resolveSetRir } from '../lib/recovery.ts'
 import { fatigueStateOf } from '../lib/recovery-view.js'
 import Stats from './Stats.jsx'
 import Modals from '../components/Modals.jsx'
@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 // Passed through untouched; the spy only counts how often the Effort card reads a set.
-vi.mock('../lib/recovery.js', async importOriginal => {
+vi.mock('../lib/recovery.ts', async importOriginal => {
   const actual = await importOriginal()
   return { ...actual, resolveSetRir: vi.fn(actual.resolveSetRir) }
 })
@@ -312,6 +312,19 @@ describe('Stats muscle recovery view runtime', () => {
     expect(zones).toEqual(['Ready', 'Recovering', 'Fatigued'])
     expect(card.textContent).toContain('Recovering in')
     expect(card.textContent).toContain('Ready in')
+  })
+
+  it('lists when each tired muscle is ready again, soonest first, and a tap selects it', async () => {
+    await mountStats()
+    await click(viewButton('Fatigue'))
+    const list = muscleCard().querySelector('[data-recovery-etas]')
+    expect(list).toBeTruthy()
+    const rows = [...list.querySelectorAll('[data-eta]')]
+    expect(rows.length).toBeGreaterThan(0)
+    expect(rows.map(r => r.dataset.eta)).toContain('chest')
+    expect(rows[0].getAttribute('aria-label')).toMatch(/ready in ~\d+/)
+    await click(rows.find(r => r.dataset.eta === 'chest'))
+    expect(muscleCard().querySelector('.fdetail').textContent).toContain('Chest')
   })
 
   it('derives a pound-profile bodyweight in kg and passes it into the rendered Fatigue map', async () => {

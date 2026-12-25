@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { strengthExerciseRows, strengthExerciseRowsForMuscle, primaryMuscleOf } from './strength-exercises.js'
-import { registerCustom } from './exercises.js'
+import { registerCustom } from './exercises.ts'
 
 const DAY = 86400000
 const NOW = Date.UTC(2026, 7, 8, 12) // 2026-08-08 12:00 UTC
@@ -78,6 +78,12 @@ describe('strengthExerciseRows', () => {
     expect(rows[0].est).toBe(102) // 85x6, not 80x8, not the 40x8 warm-up
     expect(rows[0].estDate).toBe('2026-08-05')
     expect(rows[0].primary).toBe('chest')
+  })
+
+  it('carries the spread of the formulas around the estimate, for the muted range beside it', () => {
+    const rows = strengthExerciseRows(unitState([workout(3, [bench])]), NOW)
+    expect(rows[0].spread.low).toBeLessThan(102)
+    expect(rows[0].spread.high).toBeGreaterThan(102)
   })
 
   it('resolves real exercise names from the catalogue even when entries lack a name snapshot', () => {
@@ -183,7 +189,7 @@ describe('strengthExerciseRowsForMuscle', () => {
     expect(benchRow.weight).toBe(1)
     expect(benchRow.primary).toBe('chest')
     expect(flyRow.weight).toBe(0.4)
-    expect(flyRow.primary).toBe('deltoids')
+    expect(flyRow.primary).toBe('front-delts') // a generic shoulder leads with the front head
     expect(flyRow.decay).toBe(1) // chest is at full retention
     expect(flyRow.current).toBe(28)
   })
@@ -222,7 +228,7 @@ describe('primaryMuscleOf', () => {
   it('prefers the catalogue, then the logged snapshot, and handles missing metadata', () => {
     expect(primaryMuscleOf({ id: 'bench', muscleWeights: {} }).slug).toBe('chest') // catalogue wins
     expect(primaryMuscleOf({ muscleWeights: { chest: 1, triceps: 0.4 } }).slug).toBe('chest') // snapshot fallback
-    expect(primaryMuscleOf({ tg: 'back', mg: 'biceps' }).slug).toBe('upper-back') // canonicalised
+    expect(primaryMuscleOf({ tg: 'back', mg: 'biceps' }).slug).toBe('lats') // canonicalised: the old "Lats & upper back" reads as both, the lats first
     expect(primaryMuscleOf({})).toBeNull()
     expect(primaryMuscleOf(null)).toBeNull()
   })

@@ -7,7 +7,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MUSCLES, loadOfWeeklyPlan } from '../lib/muscles.js'
+import { MUSCLES, loadOfWeeklyPlan } from '../lib/muscles.ts'
 import { TARGET_MUSCLES, DEFAULT_TARGETS } from '../lib/muscle-targets.js'
 import { buildDemoState } from '../lib/demoSeed.js'
 import { DEF } from '../store/useStore.js'
@@ -82,6 +82,12 @@ describe('Stats redesign: Overview', () => {
     expect(mocks.nav).toHaveBeenCalledWith('/history')
   })
 
+  it('offers Progress photos before the first workout, so the first photo can be taken', () => {
+    mount(Object.assign(clone(DEF), { workouts: [] }))
+    const titles = [...host.querySelectorAll('[data-stats-links] .lrow-t')].map(t => t.textContent)
+    expect(titles).toContain('Progress photos')
+  })
+
   it('puts the pages behind Stats in one grouped list of rows under Body', () => {
     mount(Object.assign(clone(DEF), buildDemoState()))
     const list = card('#stats-body [data-stats-links]')
@@ -93,6 +99,16 @@ describe('Stats redesign: Overview', () => {
     expect(list.querySelector('[data-tour="stats-measure"]')).toBeTruthy()
     click([...list.querySelectorAll('button')].find(b => b.textContent.startsWith('Body measurements')))
     expect(mocks.nav).toHaveBeenCalledWith('/measurements')
+  })
+
+  it('has a Your year row for every year with a workout, not only the newest four', () => {
+    vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(2026, 10, 10, 12))
+    const years = [2021, 2022, 2023, 2024, 2025, 2026]
+    mount(small({ workouts: years.map(y => done(`${y}-03-02`, 'chest', 3)) }))
+    const yearRows = [...card('#stats-body [data-stats-links]').querySelectorAll('.lrow')]
+      .filter(r => r.querySelector('.lrow-t')?.textContent === 'Your year')
+    expect(yearRows).toHaveLength(years.length)
+    expect(yearRows.map(r => r.textContent.replace('Your year', ''))).toEqual(['So far', '2025', '2024', '2023', '2022', '2021'])
   })
 })
 
@@ -110,7 +126,7 @@ describe('Stats redesign: Muscles', () => {
 
   it('draws each main muscle against its range, five rows until Show more, the plan as a tick', () => {
     mount(small({ workouts: [done('2026-09-30', 'chest', 8), done('2026-09-30', 'biceps', 3), done('2026-09-30', 'forearm', 2)] }))
-    expect(rows().map(r => r.dataset.muscleVolume)).toEqual(['chest', 'biceps', 'triceps', 'deltoids', 'upper-back'])
+    expect(rows().map(r => r.dataset.muscleVolume)).toEqual(['chest', 'biceps', 'triceps', 'front-delts', 'side-delts'])
     const chest = rowOf('chest')
     expect(chest.querySelector('.sbar-v').textContent).toBe('8 / 10–20')
     expect(chest.classList.contains('below')).toBe(true)
@@ -118,7 +134,12 @@ describe('Stats redesign: Muscles', () => {
     // the plan (12 chest sets a week) is a tick on this week's bar, and said in words
     expect(chest.querySelector('.sbar-tick')).toBeTruthy()
     expect(chest.getAttribute('aria-label')).toBe('Chest: 8 sets, Target range 10–20, room for more, Planned 12 sets')
-    click(muscles().querySelector('.weekly-volume-toggle'))
+    const toggle = muscles().querySelector('.weekly-volume-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.querySelector('.icn').dataset.icon).toBe('chevronDown')
+    click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.querySelector('.icn').dataset.icon).toBe('chevronUp')
     expect(rows()).toHaveLength(TARGET_MUSCLES.length + 1)
     // a muscle without a range has no band
     expect(rowOf('forearm').querySelector('.sbar-band')).toBeNull()

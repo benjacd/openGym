@@ -9,7 +9,7 @@ import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { workoutDateSheet, workoutDetailSheet, workoutDurationSheet } from './sheets.jsx'
 import { backfillStart } from './lib/backfill.js'
-import { startTimeOf } from './lib/workout-date.js'
+import { startTimeOf } from './lib/workout-date.ts'
 import { pickDate } from './components/DateField.test-util.js'
 import { workoutOption } from './lib/workout-options.test-util.js'
 
@@ -217,7 +217,7 @@ describe('changing the duration of a saved workout', () => {
     const before = history()[1]
     const host = render(() => workoutDurationSheet(before))
     act(() => { type(host.querySelector('input.num'), '50') })
-    act(() => { host.querySelector('button[aria-label="Decrease"]').click() })
+    act(() => { host.querySelector('button[aria-label*=": Decrease"]').click() })
     act(() => { button(host, 'Save').click() })
 
     const after = history()[1]

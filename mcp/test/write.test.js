@@ -111,8 +111,8 @@ describe('editCustomExercises', () => {
   test('sets body part and muscles, and re-takes the snapshot of logged sessions', () => {
     const S = state()
     S.workouts = [{ d: '2026-10-27', entries: [{ id: 'cx', sets: [], muscleSnapshot: { n: 'mi press', bp: 'upper legs', muscleWeights: { quadriceps: 0.4 } } }, { id: 'zz', sets: [], muscleSnapshot: { bp: 'chest' } }] }]
-    const out = W.editCustomExercises(S, { exercises: [{ exercise_id: 'cx', body_part: 'chest', primary: 'chest', secondary: ['triceps', 'deltoids', 'chest'] }] })
-    expect(S.customEx[0]).toMatchObject({ bp: 'chest', tg: 'chest', sm: ['triceps', 'deltoids'] })
+    const out = W.editCustomExercises(S, { exercises: [{ exercise_id: 'cx', body_part: 'chest', primary: 'chest', secondary: ['triceps', 'front-delts', 'chest'] }] })
+    expect(S.customEx[0]).toMatchObject({ bp: 'chest', tg: 'chest', sm: ['triceps', 'front-delts'] })
     expect(out.history_entries_refreshed).toBe(1)
     expect(S.workouts[0].entries[0].muscleSnapshot.muscleWeights.chest).toBe(1)
     expect(S.workouts[0].entries[0].muscleSnapshot.muscleWeights.quadriceps).toBeUndefined()

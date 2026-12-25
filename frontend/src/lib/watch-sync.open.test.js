@@ -10,7 +10,7 @@ vi.mock('./health-sync.js', () => ({
   onHealthChange: cb => { health.listeners.add(cb); return () => health.listeners.delete(cb) },
 }))
 
-import { shouldOpenOnWatch, startWatchSync, applyEvents, bindWatchAppActions, _setWatchPluginForTest, _resetWatchSync, OPEN_ON_WATCH_WINDOW_MS } from './watch-sync.js'
+import { shouldOpenOnWatch, startWatchSync, applyEvents, bindWatchAppActions, _setWatchPluginForTest, _resetWatchSync, OPEN_ON_WATCH_WINDOW_MS } from './watch-sync.ts'
 import { WATCH_DEFAULTS, writeWatchPrefs } from './watch-settings.js'
 
 const now = 1_800_000_000_000
@@ -169,7 +169,9 @@ describe('startWatchSync', () => {
       heard.watchState({ installed: true })
       await vi.runAllTimersAsync()
       expect(b.sendSnapshot).toHaveBeenCalledTimes(2)
-      expect(b.sendSnapshot.mock.calls[1][0].json).toBe(b.sendSnapshot.mock.calls[0][0].json)
+      // the same, but for the phone's clock it carries (`now`, for the watch's clock offset)
+      const noNow = j => j.replace(/"now":\d+,?/, '')
+      expect(noNow(b.sendSnapshot.mock.calls[1][0].json)).toBe(noNow(b.sendSnapshot.mock.calls[0][0].json))
       stop()
     } finally { vi.useRealTimers() }
   })

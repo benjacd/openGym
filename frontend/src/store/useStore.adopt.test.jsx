@@ -5,14 +5,15 @@
    while open and flags offline / unsynced for the banner. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('../lib/api.js', () => ({ api: vi.fn() }))
-const { toast, sheetAsk } = vi.hoisted(() => ({ toast: vi.fn(), sheetAsk: vi.fn() }))
+const { api, toast, sheetAsk } = vi.hoisted(() => ({ api: vi.fn(), toast: vi.fn(), sheetAsk: vi.fn() }))
+vi.mock('../lib/api.js', () => ({ api }))
 vi.mock('./useUI.js', () => ({ useUI: { getState: () => ({ toast }) } }))
 // The question an adoption resumed by the store itself asks (resumeAdoption, checkRev, Sync now).
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: (...a) => sheetAsk(...a) }))
 
-import { api } from '../lib/api.js'
-import { DEF, hasData, useStore } from './useStore.js'
+// A fresh store per test: what the module keeps outside the state (the sign-in hold, whose copy it
+// last saw) is not reset by setState, and shuffled tests would see another test's leftovers.
+let { DEF, hasData, useStore } = await import('./useStore.js')
 
 const clone = value => JSON.parse(JSON.stringify(value))
 const routine = id => ({ id, name: id, ex: [] })
@@ -27,7 +28,12 @@ const server = { ...clone(DEF), _ts: 100, unit: 'lb', restSec: 60, workouts: [wo
 // what a guest tracked after signing out: newer, one workout, its own routine and settings
 const guest = { ...clone(DEF), _ts: 900, unit: 'kg', restSec: 120, workouts: [workout('w9', '2026-09-11')], routines: [routine('rg')], week: { 2: ['rg'] }, active: { id: 'running' } }
 
-beforeEach(() => { localStorage.clear(); api.mockReset(); toast.mockReset(); useStore.setState({ S: clone(DEF), user: null, ready: false }) })
+beforeEach(async () => {
+  localStorage.clear()
+  vi.resetModules()
+  ;({ DEF, hasData, useStore } = await import('./useStore.js'))
+  api.mockReset(); toast.mockReset(); useStore.setState({ S: clone(DEF), user: null, ready: false })
+})
 afterEach(() => { vi.useRealTimers(); localStorage.clear(); useStore.setState({ S: clone(DEF), user: null, ready: false }) })
 
 describe('adoptProfile — sign-in takes the server profile', () => {
@@ -329,5 +335,87 @@ describe('the back-online toast belongs to the account that was offline', () => 
     await useStore.getState().pushState()
     await new Promise(r => setTimeout(r, 10))
     expect(toast).not.toHaveBeenCalledWith('Back online and synced with the server.')
+  })
+})
+
+describe('same-account sign-in keeps local deletions and non-core changes when !hasData(S)', () => {
+  it('keeps the deletion of the last workout made while signed out instead of resurrecting it', async () => {
+    const w1 = workout('w1')
+    const srv = { ...clone(DEF), _ts: 100, workouts: [w1], _rev: 5 }
+    localStorage.setItem('gym_owner', 'user-1')
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 5, ts: 100 }))
+    signedIn({ ...clone(DEF), _ts: 100, workouts: [clone(w1)] }, { user: null })
+
+    useStore.getState().update(s => { s.workouts = [] })
+    expect(hasData(useStore.getState().S)).toBe(false)
+
+    useStore.getState().setUser({ id: 'user-1', name: 'Ana' }, { adopt: true })
+    api.mockResolvedValueOnce({ state: clone(srv), rev: 5 })
+    api.mockResolvedValueOnce({ ok: true, rev: 6 })
+    const ask = vi.fn(async () => false)
+    const r = await useStore.getState().adoptProfile(ask)
+
+    expect(ask).not.toHaveBeenCalled()
+    expect(r).toEqual({ adopted: true, added: false, merged: true })
+    expect(useStore.getState().S.workouts).toEqual([])
+    expect(puts()).toHaveLength(1)
+    expect(puts()[0].baseRev).toBe(5)
+    expect(puts()[0].state.workouts).toEqual([])
+    expect(puts()[0].state.deleted?.workouts?.w1).toBeGreaterThan(0)
+    expect(sync().rev).toBe(6)
+  })
+
+  it('keeps owed non-core changes on an otherwise empty profile when signing back in', async () => {
+    const srv = { ...clone(DEF), _ts: 100, restSec: 60, _rev: 5 }
+    localStorage.setItem('gym_owner', 'user-1')
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 5, ts: 100 }))
+    signedIn({ ...clone(DEF), _ts: 100, restSec: 60 })
+
+    useStore.getState().update(s => {
+      s.activities = { a1: { id: 'a1', d: '2026-09-02', kind: 'run', _ts: 500 } }
+      s.dayNotes = { '2026-09-02': { text: 'felt good', _ts: 500 } }
+      s.gymCards = [{ id: 'c1', label: 'Gym', value: '123', fmt: 'qrcode', _ts: 500 }]
+      s.restSec = 90
+    })
+    expect(hasData(useStore.getState().S)).toBe(false)
+    api.mockRejectedValueOnce(Object.assign(new Error('HTTP 401'), { status: 401, data: {} }))
+    await useStore.getState().pushState()
+    expect(localStorage.getItem('gym_dirty')).toBe('1')
+
+    useStore.getState().setUser({ id: 'user-1', name: 'Ana' }, { adopt: true })
+    api.mockResolvedValueOnce({ state: clone(srv), rev: 5 })
+    api.mockResolvedValueOnce({ ok: true, rev: 6 })
+    const ask = vi.fn(async () => false)
+    const r = await useStore.getState().adoptProfile(ask)
+
+    expect(ask).not.toHaveBeenCalled()
+    expect(r).toEqual({ adopted: true, added: false, merged: true })
+    const S = useStore.getState().S
+    expect(S.activities.a1).toMatchObject({ id: 'a1', d: '2026-09-02', kind: 'run' })
+    expect(S.dayNotes['2026-09-02']).toMatchObject({ text: 'felt good' })
+    expect(S.gymCards.map(c => c.id)).toEqual(['c1'])
+    expect(S.restSec).toBe(90)
+    expect(puts().at(-1).baseRev).toBe(5)
+    expect(puts().at(-1).state.restSec).toBe(90)
+    expect(localStorage.getItem('gym_dirty')).toBeNull()
+    expect(sync().rev).toBe(6)
+  })
+
+  it('still takes the server copy when nothing is owed or changed locally', async () => {
+    const srv = { ...clone(DEF), _ts: 200, workouts: [], _rev: 6 }
+    localStorage.setItem('gym_owner', 'user-1')
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 5, ts: 100 }))
+    signedIn({ ...clone(DEF), _ts: 100, workouts: [workout('w1')] }, { user: null })
+
+    useStore.getState().setUser({ id: 'user-1', name: 'Ana' }, { adopt: true })
+    api.mockResolvedValueOnce({ state: clone(srv), rev: 6 })
+    const ask = vi.fn(async () => false)
+    const r = await useStore.getState().adoptProfile(ask)
+
+    expect(ask).not.toHaveBeenCalled()
+    expect(r).toEqual({ adopted: true, added: false, merged: false })
+    expect(useStore.getState().S.workouts).toEqual([])
+    expect(puts()).toHaveLength(0)
+    expect(sync()).toEqual({ rev: 6, ts: 200 })
   })
 })

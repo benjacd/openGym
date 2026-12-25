@@ -675,3 +675,63 @@ test('a job refused by the privilege gate does not bind the instance credential'
     cfg.save({ provider: prev.provider, authMode: prev.authMode, boundUid: prev.boundUid, auth: prev.auth });
   }
 });
+
+test('a failed provider call says what went wrong, and keeps the provider’s words on the server', async () => {
+  // The chat used to get one line for every failure, so a quota problem, a revoked key and a
+  // provider that was simply down all read the same. The class is now specific and the short
+  // line rides with it; the provider's own account stays in the instance log, where the owner
+  // reads it, and never on the poll a lifter's app reads.
+  const uid = 'u-failure-line';
+  writeState(DIR, uid, sampleState());
+  cfg.save({ provider: 'fixture' });
+  process.env.FIXTURE_MODE = 'crash';
+  jobs.enqueue(uid, { kind: 'review' });
+  const s = await settle(uid);
+  delete process.env.FIXTURE_MODE;
+
+  const { USER_MESSAGE } = await import('../coach/core/failure.js');
+  const last = lastOutcome(uid);
+  assert.equal(last.outcome, 'failed');
+  assert.equal(last.errorClass, 'provider');
+  assert.equal(last.message, USER_MESSAGE.provider, 'the profile record carries the short line');
+  assert.equal(s.last.message, USER_MESSAGE.provider, 'and so does the poll the chat reads');
+  assert.equal('detail' in s.last, false, 'the provider detail never rides on the user poll');
+
+  const logged = cfg.load().log.at(-1);
+  assert.equal(logged.message, USER_MESSAGE.provider);
+  assert.match(logged.detail, /fixture: simulated crash/, 'the reason is kept in the instance log');
+});
+
+test('expiring an old proposal mid-job still reports the active job and last outcome', async () => {
+  const p = await holdingProvider();
+  try {
+    p.use();
+    const uid = 'u-expire-midjob';
+    writeState(DIR, uid, sampleState());
+    jobs.enqueue(uid, { kind: 'review' });
+    await p.until(1);
+    p.answer('{"coach_contract":1,"summary":"First","changes":[{"id":"c1","type":"sets","target":{"routineId":"r1","exId":"0001"},"after":4,"why":"more volume"}]}');
+    await settle(uid);
+
+    // Expire the old proposal, then start a new job while it is still pending.
+    const rec = jobs.readUser(uid);
+    rec.pending.expiresAt = Date.now() - 1;
+    fs.writeFileSync(`${DIR}/coach/${uid}.json`, JSON.stringify(rec));
+
+    const { id: nextId } = jobs.enqueue(uid, { kind: 'review' });
+    await p.until(1);
+
+    const s = jobs.status(uid);
+    assert.equal(s.pending, null);
+    assert.equal(s.job?.id, nextId);
+    assert.equal(s.job?.state, 'running');
+    assert.equal(s.last?.outcome, 'expired');
+
+    p.answer(NOCHANGE);
+    const done = await settle(uid);
+    assert.equal(done.job, null);
+    assert.equal(done.last?.outcome, 'nochange');
+  } finally {
+    p.close();
+  }
+});

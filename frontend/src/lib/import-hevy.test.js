@@ -3,7 +3,7 @@ import {
   matchHevyTemplate, buildHevyExerciseMap, parseHevyWorkouts, parseHevyBodyweight,
   parseHevyRoutines, mergeHevyRoutines, localWhen, importHevyData, HevyApiError, HEVY_ID_MAP, hevySummaryCounts,
 } from './import-hevy.js'
-import { EXIDX } from './exercises.js'
+import { EXIDX } from './exercises.ts'
 import { mergeImport } from './import-csv.js'
 
 const TEMPLATES = [
@@ -75,6 +75,10 @@ describe('HEVY_ID_MAP', () => {
     '914F3A96': '0327', // Chest Supported Incline Row (Dumbbell)
     '98237BA2': '0826', // Knee Raise Parallel Bars
     '4E5257DE': '6392', // Lat Pulldown - Close Grip (Cable)
+    C315DC2A: '0225', // Rear Delt Reverse Fly (Cable): its artwork is 0225, 0602's a lever machine
+    '3D1CDC75': '2950', // Belt Squat (Machine): its artwork, an exercise added to the catalogue after the map
+    E3EDA509: '0715', // Side Plank: its artwork, not the hip adduction its title matched
+    CC35A01F: '1875', // Squat (Machine): a plate-loaded lever squat, as its artwork, not the barbell squat
     FFDA283B: '0381', // Reverse Lunge (Dumbbell)
     '8BAB2735': '0318', // Seated Incline Curl (Dumbbell)
     '9237BAD1': '1454', // Seated Shoulder Press (Machine): its artwork is 1454, 0603's a landmine press
@@ -89,13 +93,8 @@ describe('HEVY_ID_MAP', () => {
     })
   }
 
-  it('leaves the never-by-title lifts out of the id map as well', () => {
-    // Side Plank, Squat (Machine), Rear Delt Reverse Fly (Cable)
-    for (const id of ['E3EDA509', 'CC35A01F', 'C315DC2A']) expect(HEVY_ID_MAP[id]).toBeUndefined()
-  })
-
   it('leaves catalogue gaps unmapped (import as custom)', () => {
-    for (const id of ['68CE0B9B', '0222DB42', 'D1CD146F']) {
+    for (const id of ['E23F1F2B', '6D54A050', '911A58D3']) {
       expect(HEVY_ID_MAP[id]).toBeUndefined()
       expect(matchHevyTemplate({ id, title: 'whatever' })).toBeNull()
     }
@@ -170,6 +169,46 @@ describe('parseHevyWorkouts', () => {
     expect(mergeImport(S, parsed).added).toBe(2)
     expect(mergeImport(S, parsed).added).toBe(0)
     expect(S.workouts).toHaveLength(2)
+  })
+
+  it('imports non-cardio duration sets as timed holds with weight, while keeping cardio as cardio', () => {
+    const templates = [
+      ...TEMPLATES,
+      { id: 'E3EDA509', title: 'Side Plank', type: 'duration', primary_muscle_group: 'abdominals' },
+      { id: 'PLANKW01', title: 'Weighted Plank', type: 'weight_duration', primary_muscle_group: 'abdominals' },
+      { id: 'JUMPROPE', title: 'Jump Rope', type: 'duration', primary_muscle_group: 'cardio' },
+    ]
+    const w = {
+      id: 'w-holds',
+      title: 'Core & Cardio',
+      start_time: '2026-08-26T10:00:00+00:00',
+      end_time: '2026-08-26T10:40:00+00:00',
+      exercises: [
+        {
+          exercise_template_id: 'E3EDA509',
+          title: 'Side Plank',
+          sets: [{ type: 'normal', weight_kg: null, reps: null, distance_meters: null, duration_seconds: 45, rpe: null }],
+        },
+        {
+          exercise_template_id: 'PLANKW01',
+          title: 'Weighted Plank',
+          sets: [{ type: 'normal', weight_kg: 20, reps: null, distance_meters: null, duration_seconds: 60, rpe: null }],
+        },
+        {
+          exercise_template_id: 'JUMPROPE',
+          title: 'Jump Rope',
+          sets: [{ type: 'normal', weight_kg: null, reps: null, distance_meters: null, duration_seconds: 180, rpe: null }],
+        },
+      ],
+    }
+    const kg = parseHevyWorkouts([w], templates, { unit: 'kg' }).workouts[0]
+    expect(kg.entries[0].sets[0]).toEqual({ sec: 45, w: 0, done: true })
+    expect(kg.entries[1].sets[0]).toEqual({ sec: 60, w: 20, done: true })
+    expect(kg.entries[1].topW).toBe(20)
+    expect(kg.entries[2].sets[0]).toEqual({ min: 3, speed: 0, done: true })
+
+    const lb = parseHevyWorkouts([w], templates, { unit: 'lb' }).workouts[0]
+    expect(lb.entries[1].sets[0]).toEqual({ sec: 60, w: 44.09, done: true })
   })
 })
 
@@ -293,6 +332,15 @@ describe('parseHevyRoutines', () => {
     expect(row.id).toBe('0327')
     expect(pull.sg).toBeTruthy()
     expect(pull.sg).toBe(row.sg)
+  })
+
+  // D#876: a long Hevy note (form cues, a whole warm-up) came over cut at 280 characters.
+  it('keeps a long exercise note whole', () => {
+    const long = 'Keep the elbows tucked and squeeze at the top. '.repeat(20).trim()
+    expect(long.length).toBeGreaterThan(900)
+    const routine = { ...ROUTINE, exercises: ROUTINE.exercises.map((e, i) => (i === 1 ? { ...e, notes: long } : e)) }
+    const parsed = parseHevyRoutines([routine], TEMPLATES, { unit: 'kg' })
+    expect(parsed.routines[0].ex[1].note).toBe(long)
   })
 
   it('mergeHevyRoutines replaces a routine it imported before instead of duplicating it', () => {

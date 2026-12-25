@@ -11,7 +11,7 @@ import { useUI } from './store/useUI.js'
 import { exercisePicker } from './sheets.jsx'
 import Library from './views/Library.jsx'
 import MuscleExplorer from './components/MuscleExplorer.jsx'
-import { BODYPARTS, EXDB } from './lib/exercises.js'
+import { BODYPARTS, EXDB } from './lib/exercises.ts'
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
 
@@ -75,7 +75,7 @@ describe('lists load their next page as you scroll', () => {
   it('muscle explorer: the results of a muscle load on too', () => {
     const host = render(<MuscleExplorer onDetail={vi.fn()} onPlan={vi.fn()} />)
     // the muscle with the most exercises, so there is a second page to load
-    const chips = [...host.querySelectorAll('.chip[aria-pressed]')]
+    const chips = [...host.querySelectorAll('.chip[aria-pressed]')].filter(c => c.querySelector('.dim'))
     const biggest = chips.reduce((a, b) => (+b.querySelector('.dim').textContent > +a.querySelector('.dim').textContent ? b : a))
     act(() => biggest.click())
     const before = host.querySelectorAll('.list > .item').length
@@ -89,7 +89,7 @@ describe('lists load their next page as you scroll', () => {
     const count = bp => EXDB.filter(e => e.bp === bp).length
     const bp = BODYPARTS.filter(b => count(b) > 40).sort((a, b) => count(a) - count(b))[0]
     const host = render(<Library />)
-    act(() => [...host.querySelectorAll('.chips .chip')].find(c => c.textContent === bp).click())
+    act(() => [...host.querySelectorAll('.chips .chip')].find(c => c.textContent === bp[0].toUpperCase() + bp.slice(1)).click())
     for (let i = 0; i < 10 && showMore(host); i++) comeIntoView()
     expect(rows(host)).toBe(count(bp))
     expect(showMore(host)).toBeUndefined()
